@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "原型工作台",
+    "description": "三栏联动原型工作台：路由树、可拖拽画布与 PRD 面板。",
+    "detail": "docs/DETAIL.md"
+  }
+}

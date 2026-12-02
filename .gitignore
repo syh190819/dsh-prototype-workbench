@@ -1,0 +1,26 @@
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# dependencies (this package has none, but a linked profile may leave one)
+node_modules/
+package-lock.json
+pnpm-lock.yaml
+
+# local scratch, never part of the package
+.tmp/
+.attic/
+*.log
+*.local.*
+*.bak
+
+# runtime state stays in $DSH_HOME/prototype-workbench, never in the repo
+state.json
+
+# editor
+.vscode/
+.idea/
+
+# NOTE: .deepseek-harness/ is intentionally NOT ignored — the daily work log
+# and MEMORY.md are the conversation record that travels with this repo.

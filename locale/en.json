@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Prototype Workbench",
+    "description": "Three-column prototype workbench with a draggable canvas and PRD pane.",
+    "detail": "docs/DETAIL.md"
+  }
+}
