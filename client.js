@@ -1,10 +1,8 @@
 /**
  * Prototype Workbench — browser half.
  *
- * One sidebar entry (`sidebar.panellist`) paired with one global main panel
- * (`main` keyed by the same id). The panel owns the three columns; the canvas
- * holds the prototype as a positioned, draggable, resizable object rather than
- * a full-bleed iframe.
+ * Selectable conversation target view, plus a read-only history tab. The
+ * prototype remains a positioned, draggable iframe rather than full-bleed.
  */
 window.__ModuleLoader__.load({
   id: '@local/dsh-prototype-workbench',
@@ -21,12 +19,6 @@ window.__ModuleLoader__.load({
     /** Package name; doubles as the locale namespace and the slot key. */
     var NS = '@local/dsh-prototype-workbench'
 
-    /** Host client context, captured so slot bodies can reach host services. */
-    var hostCtx = null
-    /** Main panel id and sidebar entry id — they must be the same value. */
-    var PANEL_ID = 'prototype-workbench'
-    /** Right sidebar tab kind owned by this plugin. */
-    var CHAT_KIND = 'prototype-workbench-chat'
 
     // ---------------------------------------------------------------- transport
 
@@ -58,15 +50,15 @@ window.__ModuleLoader__.load({
         'parts.unshift(s);cur=p}return parts.join(">")}' +
         'function box(el){var r=el.getBoundingClientRect();return{left:r.left,top:r.top,width:r.width,height:r.height}}' +
         'var mode="off";' +
-        'window.addEventListener("message",function(e){var d=e.data;if(!d||d.__pw!==1)return;' +
-        'if(d.type==="mode"){mode=d.mode}' +
-        'if(d.type==="focus"){try{var t=document.querySelector(d.selector);if(t){t.scrollIntoView({block:"center",behavior:"smooth"});t.style.outline="2px solid #2b5cff";t.style.outlineOffset="2px";setTimeout(function(){t.style.outline="";t.style.outlineOffset=""},1600)}}catch(x){}}' +
+        'window.addEventListener("message",function(e){if(e.source!==parent)return;var d=e.data;if(!d||d.__pw!==1)return;' +
+        'if(d.type==="mode"&&(d.mode==="off"||d.mode==="pick"||d.mode==="region")){mode=d.mode}' +
+        'if(d.type==="focus"&&typeof d.selector==="string"&&d.selector.length<=2000){try{var t=document.querySelector(d.selector);if(t){t.scrollIntoView({block:"center",behavior:"smooth"});t.style.outline="2px solid currentColor";t.style.outlineOffset="2px";setTimeout(function(){t.style.outline="";t.style.outlineOffset=""},1600)}}catch(x){}}' +
         '});' +
         'document.addEventListener("mousedown",function(e){if(mode!=="pick")return;' +
         'e.preventDefault();e.stopPropagation();var el=e.target;if(!el||el.nodeType!==1)return;' +
         'parent.postMessage({__pw:1,type:"picked",selector:sel(el),tag:el.tagName.toLowerCase(),' +
         'label:(el.textContent||"").trim().slice(0,90),box:box(el)},' + '"*"' + ')},true);' +
-        'window.addEventListener("message",function(e){var d=e.data;if(!d||d.__pw!==1)return;' +
+        'window.addEventListener("message",function(e){if(e.source!==parent)return;var d=e.data;if(!d||d.__pw!==1)return;' +
         'if(d.type==="marquee"){var hit=document.elementFromPoint(d.x,d.y);if(hit&&hit.nodeType===1){' +
         'parent.postMessage({__pw:1,type:"hover",selector:sel(hit),box:box(hit)},"*")}}' +
         'if(d.type==="marquee-end"&&d.x!==undefined){var el=document.elementFromPoint(d.x,d.y);' +
@@ -87,6 +79,11 @@ window.__ModuleLoader__.load({
       loading: true,
       saving: false,
       error: null,
+      conflict: false,
+      dirty: false,
+      saveTimerPending: false,
+      notice: null,
+      baseRevision: null,
       listeners: new Set(),
     }
 
@@ -97,6 +94,7 @@ window.__ModuleLoader__.load({
       mode: 'off',
       zoom: 1,
       autoFit: true,
+      region: null,
       listeners: new Set(),
     }
 
@@ -129,32 +127,65 @@ window.__ModuleLoader__.load({
 
     var saveTimer = null
 
-    /** Debounced whole-document write; the Host normalises on the way in. */
+    function fetchState() {
+      return fetch(apiUrl('state'), { cache: 'no-store' }).then(function (response) {
+        if (!response.ok) throw new Error('load failed: ' + response.status)
+        return response.json()
+      })
+    }
+
+    /** Debounced compatibility write, guarded by a revision preflight. */
     function scheduleSave() {
       if (store.state === null) return
+      store.dirty = true
+      store.saveTimerPending = true
+      store.error = null
+      store.conflict = false
       if (saveTimer !== null) clearTimeout(saveTimer)
+      emit(store)
       saveTimer = setTimeout(function () {
         saveTimer = null
-        var body = JSON.stringify(store.state)
+        store.saveTimerPending = false
+        var candidate = JSON.parse(JSON.stringify(store.state))
+        var expectedRevision = store.baseRevision
         store.saving = true
         emit(store)
-        fetch(apiUrl('state'), {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: body,
-        })
+        fetchState()
+          .then(function (latest) {
+            var latestRevision = Number(latest.revision) || 0
+            if (expectedRevision !== null && latestRevision !== expectedRevision) {
+              store.state = latest
+              store.baseRevision = latestRevision
+              store.dirty = false
+              store.conflict = true
+              store.notice = null
+              store.error = '工作台已被另一写入更新。为避免覆盖，已载入较新版本；本次未保存的本地编辑已放弃，请核对后重新编辑。'
+              throw new Error(store.error)
+            }
+            return fetch(apiUrl('state'), {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(candidate),
+            })
+          })
           .then(function (response) {
             if (!response.ok) throw new Error('save failed: ' + response.status)
             return response.json()
           })
           .then(function (saved) {
             store.state = saved
+            store.baseRevision = Number(saved.revision) || 0
+            store.dirty = false
             store.saving = false
+            store.saveTimerPending = false
+            store.conflict = false
             store.error = null
+            store.notice = '保存完成'
             emit(store)
           })
           .catch(function (error) {
             store.saving = false
+            store.saveTimerPending = false
             store.error = String(error && error.message ? error.message : error)
             emit(store)
           })
@@ -167,13 +198,10 @@ window.__ModuleLoader__.load({
     function ensureLoaded() {
       if (loadedOnce) return
       loadedOnce = true
-      fetch(apiUrl('state'))
-        .then(function (response) {
-          if (!response.ok) throw new Error('load failed: ' + response.status)
-          return response.json()
-        })
+      fetchState()
         .then(function (document) {
           store.state = document
+          store.baseRevision = Number(document.revision) || 0
           store.loading = false
           emit(store)
         })
@@ -184,12 +212,34 @@ window.__ModuleLoader__.load({
         })
     }
 
+    /** Replace stale state only when no local edit is pending. */
+    function refreshState() {
+      return fetchState().then(function (latest) {
+        var revision = Number(latest.revision) || 0
+        if (revision > (Number(store.baseRevision) || 0) && !store.dirty && !store.saving) {
+          store.state = latest
+          store.baseRevision = revision
+          store.conflict = false
+          store.error = null
+          store.notice = '已载入较新版本'
+          emit(store)
+        }
+      }).catch(function (error) {
+        store.error = String(error && error.message ? error.message : error)
+        emit(store)
+      })
+    }
+
     /** Apply a mutation to a shallow copy and persist it. */
     function mutate(fn) {
       if (store.state === null) return
       var next = JSON.parse(JSON.stringify(store.state))
       fn(next)
       store.state = next
+      store.dirty = true
+      store.conflict = false
+      store.error = null
+      store.notice = null
       emit(store)
       scheduleSave()
     }
@@ -211,68 +261,91 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------ styles
 
     var CSS =
-      '.pw-root{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-primary,#fff);color:var(--dsw-alias-text-primary,#12161c);font-size:13px}' +
-      '.pw-head{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-secondary,#e6eaf1);flex:0 0 auto}' +
+      '.pw-root{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#12161c);font-size:13px}' +
+      '.pw-head{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-title{font-weight:600;font-size:13px;letter-spacing:.01em}' +
       '.pw-tabs{display:flex;gap:2px;margin-left:6px}' +
-      '.pw-tab{border:0;background:transparent;color:var(--dsw-alias-text-secondary,#5a6472);padding:5px 11px;border-radius:7px;cursor:pointer;font-size:12.5px;font-family:inherit}' +
-      '.pw-tab[data-on="1"]{background:var(--dsw-alias-bg-elevated,#f2f5fa);color:var(--dsw-alias-text-primary,#12161c);font-weight:600}' +
+      '.pw-tab{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#5a6472);padding:5px 11px;border-radius:7px;cursor:pointer;font-size:12.5px;font-family:inherit}' +
+      '.pw-tab[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#f2f5fa);color:var(--dsw-alias-label-primary,#12161c);font-weight:600}' +
       '.pw-spacer{flex:1}' +
-      '.pw-badge{font-size:11.5px;color:var(--dsw-alias-text-tertiary,#8b95a3);font-variant-numeric:tabular-nums}' +
-      '.pw-body{display:grid;grid-template-columns:232px minmax(0,1fr) 336px;flex:1 1 auto;min-height:0}' +
+      '.pw-badge{font-size:11.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums}' +
+      '.pw-body{display:flex;flex:1 1 auto;min-height:0;min-width:0}' +
+      '.pw-work{display:flex;flex-direction:column;min-width:0;min-height:0;flex:0 0 auto}' +
+      '.pw-divider{position:relative;z-index:2;flex:0 0 8px;cursor:col-resize;touch-action:none;background:transparent;outline:none}' +
+      '.pw-divider:after{content:"";position:absolute;left:3px;top:0;bottom:0;width:2px;background:var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-divider:hover:after,.pw-divider:focus-visible:after{background:var(--dsw-alias-brand-primary,#2b5cff)}' +
+      '.pw-route-tree{position:absolute;z-index:10;left:10px;top:10px;width:min(300px,calc(100% - 20px));max-height:calc(100% - 20px);display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-overlay,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:10px;box-shadow:0 8px 26px rgba(15,23,42,.16);color:var(--dsw-alias-label-primary,#12161c)}' +
+      '.pw-routetree-head{display:flex;align-items:center;gap:6px;padding:7px 8px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
+      '.pw-routetree-list{overflow:auto;min-height:0;padding:4px}' +
+      '.pw-route-node{display:flex;align-items:center;gap:4px;min-height:31px;border-radius:6px;padding:2px 4px}' +
+      '.pw-route-group{display:block}' +
+      '.pw-route-node:hover,.pw-route-node[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#f2f5fa)}' +
+      '.pw-route-node-name{flex:1;min-width:0;border:0;background:transparent;color:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;cursor:pointer}' +
+      '.pw-route-tree-toggle{position:absolute;z-index:10;left:10px;top:10px}' +
+      '.pw-prdpane{box-sizing:border-box;min-width:0;min-height:0;border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-routebar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
+      '.pw-region{position:absolute;z-index:5;border:1px solid #2b5cff;background:rgba(43,92,255,.16);pointer-events:none}' +
+      '.pw-frameoverlay{position:absolute;z-index:4;cursor:crosshair;background:transparent}' +
+      '.pw-regioncard{padding:10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;line-height:1.55}' +
+      '.pw-regioncoords{font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}' +
+      '.pw-region-actions{position:absolute;z-index:7;display:flex;align-items:center;gap:6px;padding:6px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:8px;box-shadow:0 4px 16px rgba(15,23,42,.16);white-space:nowrap;transform-origin:top left}' +
+      '.pw-sectionselect{max-width:220px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:6px;padding:4px 6px;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,#fff)}' +
+      '.pw-history{display:flex;flex-direction:column;height:100%;min-height:0}' +
+      '.pw-historylog{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}' +
       '.pw-col{min-width:0;display:flex;flex-direction:column;min-height:0}' +
-      '.pw-col+.pw-col{border-left:1px solid var(--dsw-alias-border-secondary,#e6eaf1)}' +
-      '.pw-colhead{display:flex;align-items:center;gap:6px;padding:8px 10px;font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dsw-alias-text-tertiary,#8b95a3);border-bottom:1px solid var(--dsw-alias-border-secondary,#e6eaf1);flex:0 0 auto}' +
+      '.pw-col+.pw-col{border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-colhead{display:flex;align-items:center;gap:6px;padding:8px 10px;font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dsw-alias-label-secondary,#8b95a3);border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-scroll{flex:1 1 auto;overflow:auto;min-height:0}' +
       '.pw-route{padding:7px 9px;margin:3px 6px;border-radius:8px;cursor:pointer;border:1px solid transparent}' +
-      '.pw-route:hover{background:var(--dsw-alias-bg-elevated,#f5f7fb)}' +
-      '.pw-route[data-on="1"]{background:var(--dsw-alias-bg-elevated,#eef2ff);border-color:var(--dsw-alias-border-primary,#c7d4ff)}' +
+      '.pw-route:hover{background:var(--dsw-alias-bg-layer-2,#f5f7fb)}' +
+      '.pw-route[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#eef2ff);border-color:var(--dsw-alias-brand-primary,#c7d4ff)}' +
       '.pw-routename{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}' +
-      '.pw-routepath{font-size:11px;color:var(--dsw-alias-text-tertiary,#8b95a3);margin-top:1px}' +
+      '.pw-routepath{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3);margin-top:1px}' +
       '.pw-size{display:flex;align-items:center;gap:4px;margin-top:5px}' +
-      '.pw-num{width:56px;border:1px solid var(--dsw-alias-border-secondary,#dde3ec);background:var(--dsw-alias-bg-primary,#fff);color:inherit;border-radius:6px;padding:2px 5px;font-size:11.5px;font-family:inherit;font-variant-numeric:tabular-nums}' +
-      '.pw-x{font-size:11px;color:var(--dsw-alias-text-tertiary,#8b95a3)}' +
-      '.pw-btn{border:1px solid var(--dsw-alias-border-secondary,#dde3ec);background:var(--dsw-alias-bg-primary,#fff);color:inherit;border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;font-family:inherit}' +
-      '.pw-btn:hover{background:var(--dsw-alias-bg-elevated,#f3f6fb)}' +
-      '.pw-btn[data-primary="1"]{background:var(--dsw-alias-accent-primary,#2b5cff);border-color:transparent;color:#fff;font-weight:600}' +
+      '.pw-num{width:56px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);background:var(--dsw-alias-bg-layer-1,#fff);color:inherit;border-radius:6px;padding:2px 5px;font-size:11.5px;font-family:inherit;font-variant-numeric:tabular-nums}' +
+      '.pw-x{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-btn{border:1px solid var(--dsw-alias-border-l2,#dde3ec);background:var(--dsw-alias-bg-layer-1,#fff);color:inherit;border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;font-family:inherit}' +
+      '.pw-btn:hover{background:var(--dsw-alias-bg-layer-2,#f3f6fb)}' +
+      '.pw-btn[data-primary="1"]{background:var(--dsw-alias-brand-primary);border-color:transparent;color:#fff;font-weight:600}' +
       '.pw-btn:disabled{opacity:.45;cursor:default}' +
-      '.pw-canvas{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-secondary,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab}' +
+      '.pw-canvas{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab}' +
       '.pw-canvas[data-panning="1"]{cursor:grabbing}' +
       '.pw-stage{position:absolute;left:0;top:0;transform-origin:0 0}' +
-      '.pw-obj{position:absolute;border-radius:10px;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.16),0 1px 2px rgba(15,23,42,.10);border:1px solid var(--dsw-alias-border-secondary,#dde3ec);overflow:hidden}' +
-      '.pw-objbar{display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;background:var(--dsw-alias-bg-elevated,#f5f7fb);border-bottom:1px solid var(--dsw-alias-border-secondary,#e6eaf1);cursor:grab;user-select:none}' +
+      '.pw-obj{position:absolute;border-radius:10px;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.16),0 1px 2px rgba(15,23,42,.10);border:1px solid var(--dsw-alias-border-l2,#dde3ec);overflow:hidden}' +
+      '.pw-objbar{display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;background:var(--dsw-alias-bg-layer-2,#f5f7fb);border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);cursor:grab;user-select:none}' +
       '.pw-objdot{width:7px;height:7px;border-radius:50%;background:#39c07a}' +
       '.pw-objname{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-      '.pw-objsize{font-size:10.5px;color:var(--dsw-alias-text-tertiary,#8b95a3);font-variant-numeric:tabular-nums;margin-left:auto}' +
+      '.pw-objsize{font-size:10.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums;margin-left:auto}' +
       '.pw-frame{border:0;display:block;background:#fff}' +
       '.pw-handle{position:absolute;right:-5px;bottom:-5px;width:14px;height:14px;border-radius:4px;background:#2b5cff;border:2px solid #fff;cursor:nwse-resize}' +
-      '.pw-tools{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-secondary,#e6eaf1);flex:0 0 auto;background:var(--dsw-alias-bg-primary,#fff)}' +
+      '.pw-tools{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-prd{padding:8px 10px}' +
-      '.pw-sec{border:1px solid var(--dsw-alias-border-secondary,#e6eaf1);border-radius:9px;padding:9px 10px;margin-bottom:8px;background:var(--dsw-alias-bg-primary,#fff)}' +
+      '.pw-sec{border:1px solid var(--dsw-alias-border-l2,#e6eaf1);border-radius:9px;padding:9px 10px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-sec[data-focus="1"]{border-color:#2b5cff;box-shadow:0 0 0 2px rgba(43,92,255,.14)}' +
       '.pw-sectitle{font-size:12.5px;font-weight:600;margin-bottom:5px;display:flex;gap:6px;align-items:center}' +
-      '.pw-secbody{font-size:12px;line-height:1.62;color:var(--dsw-alias-text-secondary,#4a5462);white-space:pre-wrap}' +
-      '.pw-anchor{display:inline-block;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;background:var(--dsw-alias-bg-elevated,#f2f5fa);border-radius:5px;padding:1px 5px;margin:2px 3px 0 0;color:var(--dsw-alias-text-tertiary,#6b7684)}' +
+      '.pw-secbody{font-size:12px;line-height:1.62;color:var(--dsw-alias-label-primary,#4a5462);white-space:pre-wrap}' +
+      '.pw-anchor{display:inline-block;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;background:var(--dsw-alias-bg-layer-2,#f2f5fa);border-radius:5px;padding:1px 5px;margin:2px 3px 0 0;color:var(--dsw-alias-label-secondary,#6b7684)}' +
       '.pw-note{font-size:11.5px;color:#2b5cff;background:rgba(43,92,255,.07);border-radius:7px;padding:5px 8px;margin-top:6px}' +
-      '.pw-area{width:100%;border:1px solid var(--dsw-alias-border-secondary,#dde3ec);border-radius:7px;padding:6px;font-size:12px;font-family:inherit;color:inherit;background:var(--dsw-alias-bg-primary,#fff);resize:vertical;min-height:38px}' +
+      '.pw-area{width:100%;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:7px;padding:6px;font-size:12px;font-family:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,#fff);resize:vertical;min-height:38px}' +
       '.pw-list{padding:14px}' +
       '.pw-table{width:100%;border-collapse:collapse;font-size:12.5px}' +
-      '.pw-table th{text-align:left;font-weight:600;color:var(--dsw-alias-text-tertiary,#8b95a3);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--dsw-alias-border-secondary,#e6eaf1)}' +
-      '.pw-table td{padding:7px 8px;border-bottom:1px solid var(--dsw-alias-border-secondary,#f0f3f8)}' +
-      '.pw-empty{padding:22px;text-align:center;color:var(--dsw-alias-text-tertiary,#8b95a3);font-size:12px}' +
+      '.pw-table th{text-align:left;font-weight:600;color:var(--dsw-alias-label-secondary,#8b95a3);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-table td{padding:7px 8px;border-bottom:1px solid var(--dsw-alias-border-l2,#f0f3f8)}' +
+      '.pw-empty{padding:22px;text-align:center;color:var(--dsw-alias-label-secondary,#8b95a3);font-size:12px}' +
       '.pw-chat{display:flex;flex-direction:column;height:100%;min-height:0}' +
       '.pw-chatlog{flex:1 1 auto;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}' +
       '.pw-msg{max-width:92%;border-radius:10px;padding:7px 10px;font-size:12.5px;line-height:1.55;white-space:pre-wrap}' +
       '.pw-msg[data-role="user"]{align-self:flex-end;background:#2b5cff;color:#fff}' +
-      '.pw-msg[data-role="assistant"]{align-self:flex-start;background:var(--dsw-alias-bg-elevated,#f2f5fa)}' +
-      '.pw-chatbar{display:flex;flex-direction:column;gap:6px;padding:8px;border-top:1px solid var(--dsw-alias-border-secondary,#e6eaf1);flex:0 0 auto}' +
-      '.pw-chatbar textarea{flex:0 0 auto;width:100%;box-sizing:border-box;min-height:34px;max-height:120px;border:1px solid var(--dsw-alias-border-secondary,#dde3ec);border-radius:8px;padding:7px 9px;font-size:12.5px;font-family:inherit;color:inherit;background:var(--dsw-alias-bg-primary,#fff);resize:none}' +
-      '.pw-chathead{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-secondary,#e6eaf1);flex:0 0 auto}' +
+      '.pw-msg[data-role="assistant"]{align-self:flex-start;background:var(--dsw-alias-bg-layer-2,#f2f5fa)}' +
+      '.pw-chathead{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-chattitle{font-size:12.5px;font-weight:600}' +
       '.pw-chatfoot{display:flex;align-items:center;justify-content:space-between;gap:8px}' +
-      '.pw-hint{font-size:11px;color:var(--dsw-alias-text-tertiary,#8b95a3)}' +
-      '.pw-chaterror{font-size:11.5px;color:#c0392b;padding:0 10px 6px}' +
-      '.pw-chatfallback{padding:16px;font-size:12px;line-height:1.6;color:var(--dsw-alias-text-tertiary,#8b95a3)}' +
+      '.pw-hint{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-chaterror{font-size:11.5px;color:var(--dsw-alias-state-error-primary,#c0392b);padding:0 10px 6px}' +
+      '.pw-saveerror{position:absolute;z-index:20;right:12px;top:44px;max-width:min(560px,70vw);padding:8px 10px;background:var(--dsw-alias-bg-overlay,#fff);border:1px solid var(--dsw-alias-state-error-primary,#c0392b);border-radius:8px;color:var(--dsw-alias-state-error-primary,#c0392b);box-shadow:0 4px 14px rgba(0,0,0,.14)}' +
+      '.pw-save-status{font-size:11.5px;color:var(--dsw-alias-label-primary,#626a75)}' +
+      '.pw-save-status[data-error="1"]{color:var(--dsw-alias-state-error-primary,#c0392b)}' +
+      '.pw-chatfallback{padding:16px;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
       '.pw-btn.pw-primary{background:#2b5cff;border-color:#2b5cff;color:#fff}'
 
     var styleInstalled = false
@@ -288,19 +361,6 @@ window.__ModuleLoader__.load({
     }
 
     // -------------------------------------------------------------- components
-
-    /** Sidebar entry: a 16px glyph, no layout of its own. */
-    function PanelIcon() {
-      return h(
-        'svg',
-        { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
-        h('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2.5 }),
-        h('path', { d: 'M9 4v16' }),
-        h('path', { d: 'M15.5 4v16' }),
-        h('rect', { x: 4.4, y: 7, width: 3.9, height: 4.6, rx: 1 }),
-        h('path', { d: 'M10.6 7.6h3.3M10.6 10.2h2.2' }),
-      )
-    }
 
     /** Numeric field used for the per-route viewport size. */
     function SizeField(props) {
@@ -326,91 +386,88 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** Left column: the route tree with per-route size editing. */
+    /** Collapsible route tree floating over the canvas top-left corner. */
     function RouteTree(props) {
+      var openPair = useState(false)
+      var isOpen = openPair[0]
+      var setOpen = openPair[1]
+      var expandedPair = useState({})
+      var expanded = expandedPair[0]
+      var setExpanded = expandedPair[1]
       var state = props.state
-      return h(
-        'div',
-        { className: 'pw-col' },
-        h(
-          'div',
-          { className: 'pw-colhead' },
-          h('span', null, '页面路由'),
-          h('span', { className: 'pw-spacer' }),
-          h(
-            'button',
-            {
+      var byParent = new Map()
+      state.routes.forEach(function (route) {
+        var key = route.parentRouteId || ''
+        if (!byParent.has(key)) byParent.set(key, [])
+        byParent.get(key).push(route)
+      })
+      var routeById = new Map(state.routes.map(function (route) { return [route.id, route] }))
+      var active = routeById.get(state.activeRouteId)
+      var roots = byParent.get('') || []
+      var addChild = function (parentId) { props.onAdd(parentId || null) }
+      if (!isOpen) {
+        return h('button', {
+          className: 'pw-btn pw-route-tree-toggle',
+          'aria-expanded': 'false',
+          onClick: function () { setOpen(true) },
+          title: '展开页面路由树',
+        }, '☷ 页面路由 · ' + (active ? active.name : '选择页面') + ' ▾')
+      }
+      var renderNode = function (route, depth) {
+        var children = byParent.get(route.id) || []
+        var hasChildren = children.length > 0
+        var isExpanded = expanded[route.id] !== false
+        return h('div', { key: route.id, className: 'pw-route-group', role: 'treeitem', 'data-route-id': route.id, tabIndex: route.id === state.activeRouteId ? 0 : -1, 'aria-level': depth, 'aria-expanded': hasChildren ? String(isExpanded) : undefined, 'aria-selected': route.id === state.activeRouteId ? 'true' : 'false', 'aria-label': route.name + '，' + route.path + '，第 ' + depth + ' 层', onKeyDown: function (event) {
+          var currentItem = event.currentTarget
+          var tree = currentItem.closest('[role="tree"]')
+          var items = tree ? Array.from(tree.querySelectorAll('[role="treeitem"]')) : []
+          var index = items.indexOf(currentItem)
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+            event.preventDefault()
+            var next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))
+            if (items[next]) { items.forEach(function (item) { item.tabIndex = -1 }); items[next].tabIndex = 0; items[next].focus() }
+          } else if (event.key === 'ArrowLeft') {
+            event.preventDefault()
+            if (hasChildren && isExpanded) { var collapse = Object.assign({}, expanded); collapse[route.id] = false; setExpanded(collapse) }
+            else { var parent = route.parentRouteId && tree ? Array.from(tree.querySelectorAll('[role="treeitem"]')).find(function (item) { return item.getAttribute('data-route-id') === route.parentRouteId }) : null; if (parent) parent.focus() }
+          } else if (event.key === 'ArrowRight' && hasChildren) {
+            event.preventDefault()
+            if (!isExpanded) { var expand = Object.assign({}, expanded); expand[route.id] = true; setExpanded(expand) }
+            else setTimeout(function () { var child = currentItem.querySelector('[role="group"] [role="treeitem"]'); if (child) child.focus() }, 0)
+          } else if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) { event.preventDefault(); props.onSelect(route.id); setOpen(false) }
+          else if (event.key === '+' || event.key === '=') { event.preventDefault(); addChild(route.id) }
+        } },
+          h('div', { className: 'pw-route-node', 'data-on': route.id === state.activeRouteId ? '1' : undefined, style: { paddingLeft: (4 + Math.max(0, depth - 1) * 15) + 'px' } },
+            h('button', {
               className: 'pw-btn',
-              onClick: function () {
-                props.onAdd()
-              },
-            },
-            '+ 新建',
+              style: { padding: '1px 5px', visibility: hasChildren ? 'visible' : 'hidden' },
+              'aria-label': (isExpanded ? '收起' : '展开') + '子路由：' + route.name,
+              'aria-expanded': hasChildren ? String(isExpanded) : undefined,
+              onClick: function () { var next = Object.assign({}, expanded); next[route.id] = !isExpanded; setExpanded(next) },
+              tabIndex: -1,
+              onKeyDown: function (event) { event.preventDefault(); event.stopPropagation(); if (event.key === 'ArrowRight' && !isExpanded) { var next = Object.assign({}, expanded); next[route.id] = true; setExpanded(next) } if (event.key === 'ArrowLeft' && isExpanded) { var next = Object.assign({}, expanded); next[route.id] = false; setExpanded(next) } },
+            }, isExpanded ? '▾' : '▸'),
+            h('button', { className: 'pw-route-node-name', tabIndex: -1, title: route.path, onClick: function () { props.onSelect(route.id); setOpen(false) } }, route.name),
+            h('span', { className: 'pw-badge' }, depth + '/10'),
+            h('button', {
+              className: 'pw-btn',
+              disabled: depth >= 10,
+              title: depth >= 10 ? '最多嵌套 10 层' : '在此路由下新建子路由',
+              onClick: function () { addChild(route.id) },
+            }, '+'),
           ),
+          h('div', { className: 'pw-routepath', style: { paddingLeft: (depth * 15 + 31) + 'px' } }, route.path),
+          hasChildren && isExpanded ? h('div', { role: 'group' }, children.map(function (child) { return renderNode(child, depth + 1) })) : null,
+        )
+      }
+      return h('div', { className: 'pw-route-tree', role: 'tree', 'aria-label': '页面路由树' },
+        h('div', { className: 'pw-routetree-head', role: 'presentation' },
+          h('strong', null, '页面路由'),
+          h('span', { className: 'pw-spacer' }),
+          h('button', { className: 'pw-btn', tabIndex: -1, onClick: function () { addChild(null) }, title: '新建根路由' }, '+ 根路由'),
+          h('button', { className: 'pw-btn', tabIndex: -1, 'aria-expanded': 'true', onClick: function () { setOpen(false) }, title: '收起页面路由树' }, '收起 ×'),
         ),
-        h(
-          'div',
-          { className: 'pw-scroll' },
-          state.routes.map(function (route) {
-            return h(
-              'div',
-              {
-                key: route.id,
-                className: 'pw-route',
-                'data-on': route.id === state.activeRouteId ? '1' : undefined,
-                onClick: function () {
-                  props.onSelect(route.id)
-                },
-              },
-              h(
-                'div',
-                { className: 'pw-routename' },
-                h('span', null, route.name),
-                h('span', { className: 'pw-spacer' }),
-                state.routes.length > 1
-                  ? h(
-                      'button',
-                      {
-                        className: 'pw-btn',
-                        title: '删除该路由',
-                        onClick: function (event) {
-                          event.stopPropagation()
-                          props.onRemove(route.id)
-                        },
-                      },
-                      '×',
-                    )
-                  : null,
-              ),
-              h('div', { className: 'pw-routepath' }, route.path),
-              h(
-                'div',
-                {
-                  className: 'pw-size',
-                  onClick: function (event) {
-                    event.stopPropagation()
-                  },
-                },
-                h(SizeField, {
-                  value: route.width,
-                  title: '视口宽（px）',
-                  onCommit: function (value) {
-                    props.onSize(route.id, { width: value })
-                  },
-                }),
-                h('span', { className: 'pw-x' }, '×'),
-                h(SizeField, {
-                  value: route.height,
-                  title: '视口高（px）',
-                  onCommit: function (value) {
-                    props.onSize(route.id, { height: value })
-                  },
-                }),
-                h('span', { className: 'pw-x' }, 'px'),
-              ),
-            )
-          }),
-        ),
+        h('div', { className: 'pw-routetree-list', role: 'group' }, roots.length ? roots.map(function (root) { return renderNode(root, 1) }) : h('div', { className: 'pw-empty' }, '暂无根路由')),
       )
     }
 
@@ -424,6 +481,10 @@ window.__ModuleLoader__.load({
       var frameRef = useRef(null)
       var dragRef = useRef(null)
       var canvasRef = useRef(null)
+      var marqueeRef = useRef(null)
+      var marqueePair = useState(null)
+      var marquee = marqueePair[0]
+      var setMarquee = marqueePair[1]
       var viewState = useStore(view)
       var mode = viewState.mode
       var zoom = viewState.zoom
@@ -475,16 +536,21 @@ window.__ModuleLoader__.load({
       useEffect(
         function () {
           function onMessage(event) {
+            var frame = frameRef.current
+            if (frame === null || event.source !== frame.contentWindow) return
             var data = event.data
-            if (data === null || typeof data !== 'object' || data.__pw !== 1) return
-            if (data.type === 'picked' && typeof data.selector === 'string') {
-              props.onPick({
-                selector: data.selector,
-                tag: data.tag,
-                label: data.label,
-                box: data.box,
-              })
+            if (data === null || typeof data !== 'object' || data.__pw !== 1 || data.type !== 'picked') return
+            if (typeof data.selector !== 'string' || data.selector.length === 0 || data.selector.length > 2000) return
+            if (typeof data.tag !== 'string' || data.tag.length > 100) return
+            var label = typeof data.label === 'string' ? data.label.slice(0, 90) : ''
+            var box = null
+            if (data.box && typeof data.box === 'object') {
+              var candidate = data.box
+              if ([candidate.left, candidate.top, candidate.width, candidate.height].every(function (part) { return typeof part === 'number' && Number.isFinite(part) && Math.abs(part) <= 1000000 })) {
+                box = { left: candidate.left, top: candidate.top, width: candidate.width, height: candidate.height }
+              }
             }
+            props.onPick({ selector: data.selector, tag: data.tag, label: label, box: box })
           }
           window.addEventListener('message', onMessage)
           return function () {
@@ -556,6 +622,18 @@ window.__ModuleLoader__.load({
             'button',
             {
               className: 'pw-btn',
+              'data-primary': mode === 'region' ? '1' : undefined,
+              onClick: function () {
+                setView({ mode: mode === 'region' ? 'off' : 'region', region: null })
+              },
+              title: '在画布视口内拖拽选择矩形区域',
+            },
+            mode === 'region' ? '拖拽框选…' : '选择区域',
+          ),
+          h(
+            'button',
+            {
+              className: 'pw-btn',
               'data-primary': mode === 'pick' ? '1' : undefined,
               onClick: function () {
                 setView({ mode: mode === 'pick' ? 'off' : 'pick' })
@@ -605,11 +683,12 @@ window.__ModuleLoader__.load({
             ref: canvasRef,
             'data-panning': undefined,
             onMouseDown: function (event) {
-              if (event.button !== 0) return
+              if (event.button !== 0 || mode === 'region') return
               if (event.target !== event.currentTarget) return
               beginDrag(event, 'pan')
             },
           },
+          h(RouteTree, { state: state, onSelect: props.onSelectRoute, onAdd: props.onAddRoute }),
           h(
             'div',
             {
@@ -647,6 +726,74 @@ window.__ModuleLoader__.load({
                 srcDoc: srcDoc,
                 style: { width: size.width + 'px', height: size.height + 'px' },
               }),
+              viewState.region !== null
+                ? h('div', { className: 'pw-region', style: { left: viewState.region.x + 'px', top: viewState.region.y + 26 + 'px', width: viewState.region.width + 'px', height: viewState.region.height + 'px' } })
+                : null,
+              marquee !== null
+                ? h('div', { className: 'pw-region', style: { left: marquee.x + 'px', top: (marquee.y + 26) + 'px', width: marquee.width + 'px', height: marquee.height + 'px' } })
+                : null,
+              viewState.region !== null
+                ? h('div', {
+                    className: 'pw-region-actions',
+                    style: { left: viewState.region.x + 'px', top: Math.max(0, viewState.region.y + viewState.region.height + 30) + 'px' },
+                    onMouseDown: function (event) { event.stopPropagation() },
+                  },
+                    h('button', {
+                      className: 'pw-btn',
+                      onClick: function () { if (typeof props.onDraftRegion === 'function') props.onDraftRegion(viewState.region) },
+                      title: '仅将所选区域坐标写入原生聊天草稿，不含截图、不发送',
+                    }, '加入对话草稿（仅坐标）'),
+                    h('select', {
+                      className: 'pw-sectionselect',
+                      value: route.prd.some(function (item) { return item.id === viewState.focusedPrdId }) ? viewState.focusedPrdId : '',
+                      'aria-label': '选择区域证据要附加的 PRD 章节',
+                      onChange: function (event) { setView({ focusedPrdId: event.target.value || null }) },
+                    },
+                      h('option', { value: '' }, route.prd.length === 0 ? '请先创建 PRD 章节' : '选择需求点…'),
+                      route.prd.map(function (item) { return h('option', { key: item.id, value: item.id }, item.title) }),
+                    ),
+                    h('button', {
+                      className: 'pw-btn',
+                      disabled: !route.prd.some(function (item) { return item.id === viewState.focusedPrdId }),
+                      onClick: function () {
+                        var target = route.prd.find(function (item) { return item.id === viewState.focusedPrdId })
+                        if (target && typeof props.onAttachRegion === 'function') props.onAttachRegion(target.id, viewState.region)
+                      },
+                      title: '将坐标作为区域证据附加到所选 PRD 章节',
+                    }, '附加到需求点'),
+                    h('button', { className: 'pw-btn', onClick: function () { setView({ region: null }) } }, '取消'),
+                  )
+                : null,
+              mode === 'region'
+                ? h('div', {
+                    className: 'pw-frameoverlay',
+                    style: { left: '0px', top: '26px', width: size.width + 'px', height: size.height + 'px' },
+                    onMouseDown: function (event) {
+                      if (event.button !== 0) return
+                      var bounds = event.currentTarget.getBoundingClientRect()
+                      var start = { x: (event.clientX - bounds.left) / zoom, y: (event.clientY - bounds.top) / zoom }
+                      marqueeRef.current = start
+                      var current = { x: start.x, y: start.y, width: 0, height: 0 }
+                      setMarquee(current)
+                      var move = function (moveEvent) {
+                        var x = (moveEvent.clientX - bounds.left) / zoom
+                        var y = (moveEvent.clientY - bounds.top) / zoom
+                        current = { x: Math.min(start.x, x), y: Math.min(start.y, y), width: Math.abs(x - start.x), height: Math.abs(y - start.y) }
+                        setMarquee(current)
+                      }
+                      var up = function () {
+                        if (current.width >= 2 && current.height >= 2) setView({ region: { x: Math.round(start.x + Math.min(0, current.x - start.x)), y: Math.round(start.y + Math.min(0, current.y - start.y)), width: Math.round(current.width), height: Math.round(current.height) } })
+                        marqueeRef.current = null
+                        setMarquee(null)
+                        window.removeEventListener('mousemove', move)
+                        window.removeEventListener('mouseup', up)
+                      }
+                      window.addEventListener('mousemove', move)
+                      window.addEventListener('mouseup', up)
+                      event.preventDefault()
+                    },
+                  })
+                : null,
               h('div', {
                 className: 'pw-handle',
                 title: '拖拽调整画布对象尺寸',
@@ -677,7 +824,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'pw-col' },
+        { className: 'pw-col pw-prdpane', style: { flex: '0 0 ' + props.splitWidth, width: props.splitWidth } },
         h(
           'div',
           { className: 'pw-colhead' },
@@ -751,6 +898,9 @@ window.__ModuleLoader__.load({
                       return h('span', { key: anchor, className: 'pw-anchor' }, anchor)
                     }),
                   ),
+                  Array.isArray(section.evidence) ? section.evidence.map(function (item, index) {
+                    return h('div', { key: 'ev-' + index, className: 'pw-note' }, item.region ? '区域证据 · ' + [item.rect.x, item.rect.y, item.rect.width, item.rect.height].join(', ') : '截图证据 · ' + (item.note || '已附加'))
+                  }) : null,
                   notes.map(function (note) {
                     return h(
                       'div',
@@ -758,6 +908,9 @@ window.__ModuleLoader__.load({
                       '标注 · ' + note.note + (note.selector ? '（' + note.selector + '）' : ''),
                     )
                   }),
+                  viewState.region !== null
+                    ? h('button', { className: 'pw-btn', style: { marginTop: 6 }, onClick: function () { props.onAttachRegion(section.id, viewState.region) } }, '附加所选区域到此章节')
+                    : null,
                   h('textarea', {
                     className: 'pw-area',
                     style: { marginTop: 6 },
@@ -845,7 +998,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The three-column workbench page. */
+    /** The split canvas/PRD workbench page. */
     function WorkbenchPage(props) {
       installStyle()
       var snapshot = useStore(store)
@@ -853,6 +1006,10 @@ window.__ModuleLoader__.load({
       var layout = useState({ x: 48, y: 44, width: 0, height: 0 })
       var objectBox = layout[0]
       var setObjectBox = layout[1]
+      var splitPair = useState(50)
+      var splitPercent = splitPair[0]
+      var setSplitPercent = splitPair[1]
+      var bodyRef = useRef(null)
       var offset = { x: objectBox.x, y: objectBox.y }
       var size = {
         width: objectBox.width,
@@ -861,6 +1018,10 @@ window.__ModuleLoader__.load({
 
       useEffect(function () {
         ensureLoaded()
+      }, [])
+      useEffect(function () {
+        var timer = setInterval(refreshState, 2000)
+        return function () { clearInterval(timer) }
       }, [])
 
       var state = snapshot.state
@@ -897,6 +1058,20 @@ window.__ModuleLoader__.load({
           return { x: value.x, y: value.y, width: previous.width, height: previous.height }
         })
       }
+      var startSplitDrag = function (event) {
+        event.preventDefault()
+        var body = bodyRef.current
+        if (!body) return
+        var bounds = body.getBoundingClientRect()
+        var move = function (moveEvent) {
+          var percent = ((moveEvent.clientX - bounds.left) / bounds.width) * 100
+          setSplitPercent(Math.max(20, Math.min(80, percent)))
+        }
+        var up = function () { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up) }
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mouseup', up)
+      }
+      var adjustSplit = function (delta) { setSplitPercent(function (value) { return Math.max(20, Math.min(80, value + delta)) }) }
 
       /** Map a pick inside the frame to a PRD section and focus it. */
       var onPick = function (picked) {
@@ -963,18 +1138,18 @@ window.__ModuleLoader__.load({
           viewState.selection !== null
             ? h('span', { className: 'pw-badge', title: viewState.selection.selector }, '选中 ' + viewState.selection.selector)
             : null,
-          h(
-            'button',
-            {
-              className: 'pw-btn',
-              title: '在右侧栏打开 AI 对话页签',
-              onClick: function () {
-                if (typeof props.openChat === 'function') props.openChat()
-              },
-            },
-            '右侧对话',
-          ),
-          h('span', { className: 'pw-badge' }, snapshot.saving ? '保存中…' : '已保存'),
+          h('button', { className: 'pw-btn', title: '返回原生聊天视图', onClick: function () { if (typeof props.openView === 'function') props.openView('chat', '') } }, '原生对话'),
+          h('span', { className: 'pw-save-status', role: 'status', 'aria-live': 'polite', 'data-error': snapshot.error ? '1' : undefined }, snapshot.error ? '保存失败' : snapshot.saving ? '保存中…' : snapshot.saveTimerPending || snapshot.dirty ? '未保存' : snapshot.notice || '已保存'),
+          snapshot.error
+            ? h('div', { className: 'pw-saveerror', role: 'alert' },
+                h('span', null, snapshot.error),
+                snapshot.conflict
+                  ? h('div', { style: { display: 'flex', gap: 6, marginTop: 6 } },
+                      h('button', { className: 'pw-btn', onClick: function () { store.notice = '已载入最新版本；未保存的本地编辑未保留'; store.error = null; store.conflict = false; emit(store) } }, '知道了'),
+                    )
+                  : h('button', { className: 'pw-btn', style: { marginTop: 6 }, onClick: function () { store.error = null; store.notice = null; emit(store); scheduleSave() } }, '重试保存'),
+              )
+            : null,
         ),
         state.activeTab === 'list'
           ? h(RouteList, {
@@ -992,63 +1167,67 @@ window.__ModuleLoader__.load({
             })
           : h(
               'div',
-              { className: 'pw-body' },
-              h(RouteTree, {
-                state: state,
-                onSelect: function (id) {
-                  mutate(function (draft) {
-                    draft.activeRouteId = id
-                  })
-                },
-                onAdd: function () {
-                  mutate(function (draft) {
-                    var index = draft.routes.length + 1
-                    var id = 'route-' + index + '-' + Date.now().toString(36).slice(-4)
-                    draft.routes.push({
-                      id: id,
-                      name: '新页面 ' + index,
-                      path: '/page-' + index,
-                      width: 1440,
-                      height: 900,
-                      html: '',
-                      prd: [],
-                    })
-                    draft.activeRouteId = id
-                  })
-                },
-                onRemove: function (id) {
-                  mutate(function (draft) {
-                    draft.routes = draft.routes.filter(function (item) {
-                      return item.id !== id
-                    })
-                    if (draft.activeRouteId === id) draft.activeRouteId = draft.routes[0].id
-                    draft.annotations = draft.annotations.filter(function (note) {
-                      return note.routeId !== id
-                    })
-                  })
-                },
-                onSize: function (id, patch) {
-                  mutate(function (draft) {
-                    draft.routes.forEach(function (item) {
-                      if (item.id !== id) return
-                      if (patch.width !== undefined) item.width = patch.width
-                      if (patch.height !== undefined) item.height = patch.height
-                    })
-                  })
-                },
-              }),
-              h(Canvas, {
+              { className: 'pw-body', ref: bodyRef },
+              h('div', { className: 'pw-work', style: { width: 'calc(' + splitPercent + '% - 4px)' } },
+                h('div', { className: 'pw-routebar' },
+                  h('span', { className: 'pw-title' }, '页面'),
+                  h('span', { className: 'pw-spacer' }),
+                  h('span', { className: 'pw-badge' }, route.width + ' × ' + route.height),
+                ),
+                h(Canvas, {
                 state: state,
                 route: route,
                 offset: offset,
                 setOffset: setObjectOffset,
                 objectSize: size,
                 setObjectSize: setObjectSize,
+                onDraftRegion: function (rect) {
+                  var inputActions = props.inputActions
+                  if (!inputActions || typeof inputActions.setDraft !== 'function') {
+                    store.error = '当前宿主未提供安全的原生草稿接口；区域坐标可附加到 PRD，但不会自动发送。'
+                    emit(store)
+                    return
+                  }
+                  var text = '请根据原型区域补充需求：\n路由：' + route.path + '\n视口坐标（CSS px）：x=' + rect.x + ', y=' + rect.y + ', width=' + rect.width + ', height=' + rect.height + '\n注意：未附带截图。'
+                  inputActions.setDraft(text)
+                  if (typeof props.openView === 'function') props.openView('chat', '')
+                  setView({ region: null, mode: 'off' })
+                },
                 onPick: onPick,
+                onSelectRoute: function (id) { mutate(function (draft) { draft.activeRouteId = id }) },
+                onAddRoute: function (parentId) {
+                  var id = 'route-' + Date.now().toString(36)
+                  var parent = parentId ? state.routes.find(function (item) { return item.id === parentId }) : null
+                  var selectedParent = parent
+                  var depth = 1
+                  var seenParents = new Set()
+                  while (parent) {
+                    if (seenParents.has(parent.id)) { store.error = '路由层级存在循环，无法新建子路由'; emit(store); return }
+                    seenParents.add(parent.id)
+                    if (!parent.parentRouteId) break
+                    depth += 1
+                    parent = state.routes.find(function (item) { return item.id === parent.parentRouteId })
+                  }
+                  if (parentId && (!parent || depth >= 10)) { store.error = '路由最多嵌套 10 层或父路由不存在'; emit(store); return }
+                  var name = '新页面 ' + (state.routes.length + 1)
+                  var path = (selectedParent ? selectedParent.path.replace(/\/$/, '') : '') + '/' + 'page-' + (state.routes.length + 1)
+                  mutate(function (draft) {
+                    draft.routes.push({ id: id, name: name, path: path, ...(parentId ? { parentRouteId: parentId } : {}), width: 1440, height: 900, html: '<!doctype html><html><body></body></html>', prd: [] })
+                    draft.activeRouteId = id
+                  })
+                },
               }),
+              h('div', { className: 'pw-divider', role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': '调整画布与需求文档宽度', 'aria-valuemin': 20, 'aria-valuemax': 80, 'aria-valuenow': Math.round(splitPercent), onMouseDown: startSplitDrag, onKeyDown: function (event) { if (event.key === 'ArrowLeft') adjustSplit(-2); if (event.key === 'ArrowRight') adjustSplit(2) } }),
               h(PrdPane, {
+                splitWidth: 'calc(' + (100 - splitPercent) + '% - 4px)',
                 state: state,
                 route: route,
+                onAttachRegion: function (sectionId, rect) {
+                  fetch(apiUrl('action'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'attach-region', routeId: route.id, prdId: sectionId, rect: rect }) })
+                    .then(function (response) { if (!response.ok) throw new Error('区域附加失败：' + response.status); return response.json() })
+                    .then(function (result) { if (result.document) { store.state = result.document; store.baseRevision = Number(result.document.revision) || 0; store.dirty = false; store.error = null; store.notice = '区域坐标已附加到“' + (route.prd.find(function (item) { return item.id === sectionId })?.title || '需求点') + '”'; emit(store); setView({ region: null }) } })
+                    .catch(function (error) { store.error = String(error && error.message ? error.message : error); emit(store) })
+                },
                 onAddSection: function () {
                   mutate(function (draft) {
                     draft.routes.forEach(function (item) {
@@ -1074,6 +1253,7 @@ window.__ModuleLoader__.load({
                   })
                 },
               }),
+              ),
             ),
       )
     }
@@ -1115,35 +1295,7 @@ window.__ModuleLoader__.load({
       return parts.join('\n').trim()
     }
 
-    /** Best-effort transcript of a retained session binding. */
-    var transcriptOf = function (binding) {
-      if (binding === null || binding === undefined) return []
-      var rows = []
-      try {
-        var session = binding.session
-        if (session !== null && session !== undefined && typeof session.snapshotEvents === 'function') {
-          var events = session.snapshotEvents()
-          if (Array.isArray(events)) {
-            for (var index = 0; index < events.length; index += 1) {
-              var event = events[index]
-              if (event === null || typeof event !== 'object') continue
-              var text = textOf(event.content !== undefined ? event.content : event.message && event.message.content)
-              if (text === '') continue
-              var role = event.role === 'user' ? 'user' : 'assistant'
-              rows.push({ role: role, text: text })
-            }
-          }
-        }
-      } catch (error) {
-        console.warn('prototype-workbench: cannot read the session transcript', error)
-      }
-      return rows.slice(-40)
-    }
-
-    /**
-     * Right sidebar chat: a permanent composer for the session the workbench is
-     * open in, so the canvas and the conversation stay side by side.
-     */
+    /** Read-only current conversation history tab. */
     function ChatTab(props) {
       installStyle()
       var snapshot = useStore(store)
@@ -1151,246 +1303,150 @@ window.__ModuleLoader__.load({
         ensureLoaded()
       }, [])
 
-      var sessionId = props.sessionId
-      var retained = useState(null)
-      var binding = retained[0]
-      var setBinding = retained[1]
-      var draftState = useState('')
-      var draft = draftState[0]
-      var setDraft = draftState[1]
-      var errorState = useState(null)
-      var sendError = errorState[0]
-      var setSendError = errorState[1]
-
-      useEffect(
-        function () {
-          if (sessionId === undefined || sessionId === null) return undefined
-          if (hostCtx === null || hostCtx.sessions === undefined) return undefined
-          var reference
-          try {
-            reference = hostCtx.sessions.retain(sessionId, { source: 'prototypeWorkbench' })
-          } catch (error) {
-            console.warn('prototype-workbench: cannot retain the session', error)
-            return undefined
-          }
-          var live = true
-          Promise.resolve(reference.ready)
-            .then(function (ready) {
-              if (live) setBinding(ready)
-            })
-            .catch(function (error) {
-              console.warn('prototype-workbench: session binding not ready', error)
-            })
-          if (typeof reference.session !== 'undefined' || typeof reference.binding !== 'undefined') setBinding(reference)
-          return function () {
-            live = false
-            try {
-              reference.release()
-            } catch (error) {
-              console.warn('prototype-workbench: session release failed', error)
+      var rows = []
+      try {
+        if (typeof props.useConversation === 'function') {
+          var chatView = props.useConversation(function (conversation) { return conversation.views.get('chat') })
+          var nodes = chatView && chatView.legacy && Array.isArray(chatView.legacy.nodes) ? chatView.legacy.nodes : []
+          rows = nodes.map(function (node) {
+            if (!node || typeof node !== 'object') return null
+            if (node.kind === 'user' && Array.isArray(node.content)) {
+              var userText = textOf(node.content)
+              return userText ? { role: 'user', text: userText } : null
             }
-          }
-        },
-        [sessionId],
-      )
-
-      var send = function () {
-        var text = draft.trim()
-        if (text === '') return
-        var target = binding
-        if (target === null || target === undefined) {
-          setSendError('会话尚未就绪，请稍后重试。')
-          return
+            if (node.kind === 'assistant' && Array.isArray(node.blocks)) {
+              var assistantText = textOf(node.blocks)
+              return assistantText ? { role: 'assistant', text: assistantText } : null
+            }
+            return null
+          }).filter(Boolean).slice(-60)
         }
-        setDraft('')
-        setSendError(null)
-        try {
-          var prompt =
-            target.binding !== undefined && target.binding.session !== undefined
-              ? target.binding.session.prompt.bind(target.binding.session)
-              : target.session.prompt.bind(target.session)
-          Promise.resolve(prompt([{ type: 'text', text: text }], 'queue')).catch(function (error) {
-            setSendError(String((error && error.message) || error))
-          })
-        } catch (error) {
-          setSendError(String((error && error.message) || error))
-        }
+      } catch (error) {
+        console.warn('prototype-workbench: read-only conversation unavailable', error)
       }
-
       var state = snapshot.state
       var route = activeRoute(state)
-      var rows = transcriptOf(binding)
-      var shell = [
-        h(
-          'div',
-          { className: 'pw-chathead' },
-          h('span', { className: 'pw-chattitle' }, 'AI 对话'),
+      return h(
+        'div',
+        { className: 'pw-history' },
+        h('div', { className: 'pw-chathead' },
+          h('span', { className: 'pw-chattitle' }, '当前对话历史 · 只读'),
           route === null ? null : h('span', { className: 'pw-badge' }, route.name + ' ' + route.width + '×' + route.height),
         ),
-        h(
-          'div',
-          { className: 'pw-chatlog' },
+        h('div', { className: 'pw-historylog' },
           rows.length === 0
-            ? h(
-                'div',
-                { className: 'pw-msg', 'data-role': 'assistant' },
-                route === null
-                  ? '工作台尚未加载。'
-                  : '当前路由：' + route.name + '（' + route.width + '×' + route.height + '）。\n让我改这一页，或者先说说要什么效果。',
-              )
-            : rows.map(function (row, index) {
-                return h('div', { key: index, className: 'pw-msg', 'data-role': row.role }, row.text)
-              }),
+            ? h('div', { className: 'pw-empty' }, '当前会话暂无可显示的文本消息。原生聊天输入框仍由宿主提供。')
+            : rows.map(function (row, index) { return h('div', { key: index, className: 'pw-msg', 'data-role': row.role }, row.text) }),
         ),
-        sendError === null ? null : h('div', { className: 'pw-chaterror' }, sendError),
-        h(
-          'div',
-          { className: 'pw-chatbar' },
-          h('textarea', {
-            className: 'pw-chattext',
-            rows: 3,
-            placeholder: '描述要改的内容，回车发送…',
-            value: draft,
-            onChange: function (event) {
-              setDraft(event.target.value)
-            },
-            onKeyDown: function (event) {
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                send()
-              }
-            },
-          }),
-          h(
-            'div',
-            { className: 'pw-chatfoot' },
-            h('span', { className: 'pw-hint' }, bidingHint(binding)),
-            h('button', { className: 'pw-btn pw-primary', onClick: send }, '发送'),
-          ),
-        ),
-      ]
-
-      return h(Guard, { fallback: '右侧对话页签不可用：宿主未提供会话接口。' }, shell)
-    }
-
-    /** One-line hint about whether the composer is wired to a live session. */
-    var bidingHint = function (binding) {
-      if (binding === null || binding === undefined) return '等待会话…'
-      return '已连接到当前会话'
+      )
     }
 
     // -------------------------------------------------------------- registering
 
-    /** Simplified Chinese copy for the sidebar entry. */
-    var zh = { panel: '原型工作台' }
-    /** English copy for the sidebar entry. */
-    var en = { panel: 'Prototype Workbench' }
-
     return {
-      inject: ['slots', 'locale', 'layout', 'sidebarRight'],
+      inject: ['slots'],
       apply: function apply(ctx) {
-        hostCtx = ctx
         ctx.effect(function () {
-          return ctx.locale.register(NS, { zh: zh, en: en })
-        }, 'prototype-workbench: dictionaries')
-        var t = ctx.locale.bind(NS)
+          return ctx.slots.inject('conversation.view', function () {
+            return ctx.slots.register(
+              { name: 'conversation.view', id: NS, order: 1, label: '原型工作台' },
+              WorkbenchPage,
+            )
+          })
+        }, 'prototype-workbench: conversation view')
 
-        ctx.effect(
-          function () {
-            return ctx.slots.inject('main', function* () {
-              yield ctx.slots.register(
-                {
-                  name: 'main',
-                  key: PANEL_ID,
-                  locale: NS,
-                  inject: function () {
-                    return {
-                      openChat: function () {
-                        try {
-                          ctx.sidebarRight.openTab(CHAT_KIND)
-                          ctx.layout.selectPanel(PANEL_ID)
-                        } catch (error) {
-                          console.warn('prototype-workbench: cannot open right sidebar tab', error)
-                        }
-                      },
+        ctx.effect(function () {
+          return ctx.slots.inject('conversation.input.left', function () {
+            return ctx.slots.register(
+              { name: 'conversation.input.left', id: NS + ':composer-shortcut', order: 30, label: function () { return '原型设计' } },
+              function ComposerShortcut(props) {
+                var actionStyle = {
+                  display: 'inline-flex', alignItems: 'center', gap: 6,
+                  border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 7,
+                  padding: '6px 9px', background: 'var(--dsw-alias-bg-layer-1)',
+                  color: 'var(--dsw-alias-label-primary)', font: 'inherit',
+                  fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
+                }
+                var inputState = props.useInput(function (state) { return state })
+                var existingDraft = inputState && typeof inputState.draft === 'string' ? inputState.draft : ''
+                var hasDraft = existingDraft.length > 0
+                return h('button', {
+                  type: 'button',
+                  style: actionStyle,
+                  title: hasDraft
+                    ? '将设计提示追加到现有草稿前会先确认；不会发送。工作台视图需从 View 菜单打开。'
+                    : '填入原型 / 产品设计提示，不会自动发送。工作台视图需从 View 菜单打开。',
+                  'aria-label': hasDraft ? '将原型或产品设计提示追加到现有草稿' : '准备原型或产品设计提示',
+                  onClick: function () {
+                    var prompt = '我想进行原型 / 产品设计。请先澄清目标用户、核心流程、页面与验收标准，再使用 prototype_apply 创建或更新原型工作台中的路由、画布 HTML 和 PRD；不要假设已截图。完成后提醒我从会话顶部 View 菜单打开“原型工作台模式”查看结果。'
+                    if (hasDraft) {
+                      if (!window.confirm('将在现有草稿末尾追加原型设计提示；原文与引用标记会保留，不会自动发送。是否继续？')) return
+                    }
+                    if (props.inputActions && typeof props.inputActions.setDraft === 'function') {
+                      props.inputActions.setDraft(existingDraft ? existingDraft + (existingDraft.endsWith('\n') ? '\n' : '\n\n') + prompt : prompt)
+                    } else {
+                      console.warn('prototype-workbench: input draft API unavailable')
                     }
                   },
-                  children: {
-                    'prototype-workbench.chat': { kind: 'single', scope: 'session' },
-                  },
-                },
-                WorkbenchPage,
-              )
-            })
-          },
-          'prototype-workbench: main panel',
-        )
+                }, '◇ 原型设计')
+              },
+            )
+          })
+        }, 'prototype-workbench: composer shortcut')
 
-        ctx.effect(
-          function () {
-            return ctx.slots.inject('sidebar.panellist', function () {
-              return ctx.slots.register(
-                {
-                  name: 'sidebar.panellist',
-                  id: PANEL_ID,
-                  order: 20,
-                  label: function () {
-                    return t('panel')
-                  },
-                  locale: NS,
-                },
-                PanelIcon,
-              )
-            })
-          },
-          'prototype-workbench: sidebar entry',
-        )
+        ctx.effect(function () {
+          return ctx.slots.inject('conversation.session.header.views.actions', function () {
+            return ctx.slots.register(
+              { name: 'conversation.session.header.views.actions', id: NS + ':open-workbench', order: 30, label: function () { return '原型工作台模式' } },
+              function (props) {
+                var entry = (props.entries || []).find(function (item) { return item.id === NS })
+                var rowStyle = { display: 'flex', alignItems: 'center', gap: 8, minWidth: 220, padding: '4px 8px' }
+                var actionStyle = { border: 0, borderRadius: 6, padding: '6px 8px', background: 'transparent', color: 'var(--dsw-alias-label-primary)', font: 'inherit', cursor: 'pointer', textAlign: 'left' }
+                return h('div', { style: rowStyle },
+                  h('button', {
+                    type: 'button',
+                    style: Object.assign({ flex: 1 }, actionStyle),
+                    onClick: function () { props.onOpen(NS); props.onDismiss() },
+                    title: '切换到会话内原型工作台模式；打开后固定模式标签便于下次切换',
+                  }, entry && entry.active ? '当前模式：原型工作台' : '打开原型工作台模式'),
+                  entry ? h('button', {
+                    type: 'button',
+                    style: Object.assign({ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }, actionStyle),
+                    onClick: function () { props.onPinnedChange(NS, !entry.pinned) },
+                    title: entry.pinned ? '从 View 栏取消固定' : '固定到 View 栏，方便下次切换',
+                    'aria-label': entry.pinned ? '取消固定原型工作台模式' : '固定原型工作台模式',
+                  }, entry.pinned ? '取消固定' : '固定模式') : null,
+                )
+              },
+            )
+          })
+        }, 'prototype-workbench: visible workbench mode action')
 
         ctx.inject(['sidebarRightTabs'], function (scope) {
           scope.effect(function () {
             return scope.sidebarRightTabs.register({
               id: NS,
-              kind: CHAT_KIND,
+              kind: NS,
               priority: 'extension',
-              title: function () {
-                return t('panel')
-              },
+              title: function () { return '对话历史' },
             })
-          }, 'prototype-workbench: sidebar tab type')
-
-          scope.effect(
-            function () {
-              return scope.slots.inject('sidebar.right.pane.tab', function () {
-                return scope.slots.register(
-                  {
-                    name: 'sidebar.right.pane.tab',
-                    key: NS,
-                    locale: NS,
-                  },
-                  ChatTab,
-                )
-              })
-            },
-            'prototype-workbench: sidebar tab body',
-          )
-
-          scope.effect(
-            function () {
-              return scope.slots.inject('sidebar.right.pane.tab.title', function () {
-                return scope.slots.register(
-                  {
-                    name: 'sidebar.right.pane.tab.title',
-                    key: NS,
-                    locale: NS,
-                  },
-                  function () {
-                    return h('span', null, t('panel'))
-                  },
-                )
-              })
-            },
-            'prototype-workbench: sidebar tab title',
-          )
+          }, 'prototype-workbench: readonly history tab type')
+          scope.effect(function () {
+            return scope.slots.inject('sidebar.right.pane.tab', function () {
+              return scope.slots.register(
+                { name: 'sidebar.right.pane.tab', key: NS },
+                ChatTab,
+              )
+            })
+          }, 'prototype-workbench: readonly history tab')
+          scope.effect(function () {
+            return scope.slots.inject('sidebar.right.pane.tab.title', function () {
+              return scope.slots.register(
+                { name: 'sidebar.right.pane.tab.title', key: NS },
+                function () { return h('span', null, '对话历史') },
+              )
+            })
+          }, 'prototype-workbench: readonly history tab title')
         })
       },
     }

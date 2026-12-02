@@ -13,7 +13,7 @@
  * it needs from the context, so a profile that lays packages out differently
  * still loads it.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -40,7 +40,8 @@ function statePath() {
 /** The empty document a fresh profile starts from. */
 function emptyDocument() {
   return {
-    version: 1,
+    version: 2,
+    revision: 0,
     activeRouteId: 'home',
     activeTab: 'demo',
     routes: [
@@ -115,7 +116,44 @@ function starterHtml(title) {
  * @param {unknown} value - untrusted JSON.
  * @returns {object} a valid document.
  */
-function normaliseDocument(value) {
+function normaliseRect(value) {
+  if (typeof value !== 'object' || value === null) return undefined
+  const rect = /** @type {Record<string, unknown>} */ (value)
+  const { x, y, width, height } = rect
+  if (![x, y, width, height].every((part) => typeof part === 'number' && Number.isFinite(part))) return undefined
+  if (width <= 0 || height <= 0) return undefined
+  return { x, y, width, height }
+}
+
+function normaliseEvidence(value) {
+  if (typeof value !== 'object' || value === null) return []
+  const row = /** @type {Record<string, unknown>} */ (value)
+  const rect = normaliseRect(row.rect)
+  if (!rect) return []
+  const image = typeof row.image === 'object' && row.image !== null ? /** @type {Record<string, unknown>} */ (row.image) : row
+  const common = {
+    ...(typeof row.id === 'string' ? { id: row.id } : {}),
+    rect,
+    ...(typeof row.note === 'string' ? { note: row.note } : {}),
+  }
+  if (typeof image.attachmentId !== 'string' || typeof image.mediaType !== 'string') {
+    return row.region === true || typeof row.createdAt === 'string' ? [{ ...common, region: true, ...(typeof row.createdAt === 'string' ? { createdAt: row.createdAt } : {}) }] : []
+  }
+  return [{
+    ...common,
+    image: {
+      attachmentId: image.attachmentId,
+      mediaType: image.mediaType,
+      ...(typeof image.bytes === 'number' ? { bytes: image.bytes } : {}),
+      ...(typeof image.width === 'number' ? { width: image.width } : {}),
+      ...(typeof image.height === 'number' ? { height: image.height } : {}),
+      ...(typeof image.name === 'string' ? { name: image.name } : {}),
+    },
+  }]
+}
+
+/** Migrate v1 docs losslessly for PRD evidence refs and viewport rectangles. */
+export function normaliseDocument(value) {
   const fallback = emptyDocument()
   if (typeof value !== 'object' || value === null) return fallback
   const input = /** @type {Record<string, unknown>} */ (value)
@@ -130,34 +168,58 @@ function normaliseDocument(value) {
         id: typeof row.id === 'string' && row.id !== '' ? row.id : `route-${index}`,
         name: typeof row.name === 'string' && row.name !== '' ? row.name : `页面 ${index + 1}`,
         path: typeof row.path === 'string' ? row.path : `/${index}`,
+        ...(typeof row.parentRouteId === 'string' && row.parentRouteId !== '' ? { parentRouteId: row.parentRouteId } : {}),
         width: Number.isFinite(width) && width > 0 ? Math.round(width) : 1440,
         height: Number.isFinite(height) && height > 0 ? Math.round(height) : 900,
         html: typeof row.html === 'string' ? row.html : starterHtml(String(row.name ?? '页面')),
         prd: Array.isArray(row.prd)
-          ? row.prd
-              .filter((section) => typeof section === 'object' && section !== null)
-              .map((section, sectionIndex) => {
-                const entry = /** @type {Record<string, unknown>} */ (section)
-                return {
-                  id: typeof entry.id === 'string' && entry.id !== '' ? entry.id : `prd-${index}-${sectionIndex}`,
-                  title: typeof entry.title === 'string' ? entry.title : '章节',
-                  body: typeof entry.body === 'string' ? entry.body : '',
-                  anchors: Array.isArray(entry.anchors) ? entry.anchors.filter((item) => typeof item === 'string') : [],
-                }
-              })
+          ? row.prd.filter((section) => typeof section === 'object' && section !== null).map((section, sectionIndex) => {
+              const entry = /** @type {Record<string, unknown>} */ (section)
+              const evidence = Array.isArray(entry.evidence)
+                ? entry.evidence.flatMap((item) => normaliseEvidence(item))
+                : []
+              return {
+                id: typeof entry.id === 'string' && entry.id !== '' ? entry.id : `prd-${index}-${sectionIndex}`,
+                title: typeof entry.title === 'string' ? entry.title : '章节',
+                body: typeof entry.body === 'string' ? entry.body : '',
+                anchors: Array.isArray(entry.anchors) ? entry.anchors.filter((item) => typeof item === 'string') : [],
+                evidence,
+              }
+            })
           : [],
       }
     })
+  const normalizedRoutes = clean.length > 0 ? clean : fallback.routes
+  const routeById = new Map(normalizedRoutes.map((route) => [route.id, route]))
+  const routeDepth = (route, seen = new Set()) => {
+    if (!route.parentRouteId) return 1
+    if (seen.has(route.id)) return 11
+    const parent = routeById.get(route.parentRouteId)
+    if (!parent || parent.id === route.id) return 1
+    const nextSeen = new Set(seen)
+    nextSeen.add(route.id)
+    return 1 + routeDepth(parent, nextSeen)
+  }
+  for (const route of normalizedRoutes) {
+    if (route.parentRouteId && (!routeById.has(route.parentRouteId) || routeById.get(route.parentRouteId).id === route.id || routeDepth(route) > 10)) {
+      delete route.parentRouteId
+    }
+  }
   return {
-    version: 1,
+    version: 2,
+    revision: Number.isSafeInteger(input.revision) && Number(input.revision) >= 0 ? Number(input.revision) : 0,
     activeRouteId:
-      typeof input.activeRouteId === 'string' && clean.some((route) => route.id === input.activeRouteId)
+      typeof input.activeRouteId === 'string' && normalizedRoutes.some((route) => route.id === input.activeRouteId)
         ? input.activeRouteId
-        : clean[0]?.id ?? 'home',
+        : normalizedRoutes[0]?.id ?? 'home',
     activeTab: ['demo', 'review', 'list'].includes(String(input.activeTab)) ? String(input.activeTab) : 'demo',
-    routes: clean.length > 0 ? clean : fallback.routes,
+    routes: normalizedRoutes,
     annotations: Array.isArray(input.annotations)
-      ? input.annotations.filter((item) => typeof item === 'object' && item !== null).slice(0, 2000)
+      ? input.annotations.filter((item) => typeof item === 'object' && item !== null).slice(0, 2000).map((item) => {
+          const annotation = /** @type {Record<string, unknown>} */ (item)
+          const rect = normaliseRect(annotation.rect)
+          return { ...annotation, ...(rect ? { rect } : {}) }
+        })
       : [],
   }
 }
@@ -180,12 +242,225 @@ async function readDocument() {
  * @param {unknown} value - untrusted document from the browser half.
  * @returns {Promise<object>} the normalised document actually written.
  */
-async function writeDocument(value) {
+let writeQueue = Promise.resolve()
+
+/** Serialize every persisted change and advance the revision monotonically. */
+function serializeWrite(operation) {
+  const pending = writeQueue.then(operation, operation)
+  writeQueue = pending.then(() => undefined, () => undefined)
+  return pending
+}
+
+async function persistDocument(value, previousRevision = 0) {
   const document = normaliseDocument(value)
+  document.revision = Math.max(document.revision, previousRevision) + 1
   const file = statePath()
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify(document, null, 2), 'utf8')
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+  await writeFile(temporary, JSON.stringify(document, null, 2), 'utf8')
+  await rename(temporary, file)
   return document
+}
+
+/** Legacy whole-document save, kept for existing clients. */
+function writeDocument(value) {
+  return serializeWrite(async () => {
+    const current = await readDocument()
+    const incoming = typeof value === 'object' && value !== null ? /** @type {Record<string, unknown>} */ (value) : {}
+    if (Number.isSafeInteger(incoming.revision) && Number(incoming.revision) < current.revision) {
+      const error = new Error(`stale workbench revision: expected at least ${current.revision}`)
+      error.statusCode = 409
+      throw error
+    }
+    return persistDocument(value, current.revision)
+  })
+}
+
+const MAX_IMAGE_BASE64_CHARS = 12 * 1024 * 1024
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_HTML_CHARS = 2 * 1024 * 1024
+
+/** Host image service accepts Uint8Array bytes, mediaType, and optional name. */
+function attachmentInput(image) {
+  return { data: image.data, mediaType: image.mediaType, ...(image.name ? { name: image.name } : {}) }
+}
+
+function invalid(message) {
+  const error = new Error(message)
+  error.statusCode = 400
+  return error
+}
+
+function requireString(value, name, maxLength = 10000) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) throw invalid(`${name} must be a non-empty string (max ${maxLength})`)
+  return value
+}
+
+function validatePrd(value) {
+  if (!Array.isArray(value) || value.length > 500) throw invalid('prd must be an array of at most 500 sections')
+  const ids = new Set()
+  return value.map((section, index) => {
+    if (typeof section !== 'object' || section === null || Array.isArray(section)) throw invalid(`prd[${index}] must be an object`)
+    const id = requireString(section.id, `prd[${index}].id`, 200)
+    if (ids.has(id)) throw invalid(`duplicate PRD id: ${id}`)
+    ids.add(id)
+    const title = typeof section.title === 'string' && section.title.length <= 1000 ? section.title : null
+    const body = typeof section.body === 'string' && section.body.length <= 100000 ? section.body : null
+    if (title === null || body === null) throw invalid(`prd[${index}] title/body is invalid`)
+    const anchors = section.anchors ?? []
+    if (!Array.isArray(anchors) || anchors.length > 200 || anchors.some((item) => typeof item !== 'string' || item.length > 1000)) throw invalid(`prd[${index}].anchors is invalid`)
+    const evidence = section.evidence ?? []
+    if (!Array.isArray(evidence) || evidence.length > 100) throw invalid(`prd[${index}].evidence is invalid`)
+    return { id, title, body, anchors: [...anchors], evidence: evidence.flatMap(normaliseEvidence) }
+  })
+}
+
+function validateImage(image) {
+  if (typeof image !== 'object' || image === null || Array.isArray(image)) throw invalid('image must be an object')
+  const mediaType = requireString(image.mediaType, 'image.mediaType', 40)
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mediaType)) throw invalid('unsupported image mediaType')
+  const dataBase64 = requireString(image.dataBase64, 'image.dataBase64', MAX_IMAGE_BASE64_CHARS)
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(dataBase64)) throw invalid('image.dataBase64 must be canonical base64')
+  const data = Buffer.from(dataBase64, 'base64')
+  if (data.length === 0 || data.length > MAX_IMAGE_BYTES) throw invalid(`image exceeds ${MAX_IMAGE_BYTES} byte cap`)
+  if (typeof image.name !== 'undefined' && (typeof image.name !== 'string' || image.name.length > 255)) throw invalid('image.name is invalid')
+  return { data, mediaType, ...(image.name ? { name: image.name } : {}) }
+}
+
+function validateEvidenceInput(evidence) {
+  if (!Array.isArray(evidence) || evidence.length > 100) throw invalid('evidence must be an array of at most 100 items')
+  return evidence.map((item, index) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) throw invalid(`evidence[${index}] must be an object`)
+    const rect = normaliseRect(item.rect)
+    if (!rect || Object.values(rect).some((number) => Math.abs(number) > 1000000)) throw invalid(`evidence[${index}].rect is invalid`)
+    return { rect, image: validateImage(item.image), ...(typeof item.note === 'string' ? { note: item.note.slice(0, 10000) } : {}) }
+  })
+}
+
+/** Shared Host operation path for tool and HTTP Client mutations. */
+export async function applyAction(action, input, attachments) {
+  if (!['apply', 'create-route', 'attach-image', 'attach-region', 'save-image'].includes(action)) throw invalid('unsupported action')
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('action input must be an object')
+  const stagedEvidence = action === 'apply' ? validateEvidenceInput(input.evidence ?? []) : []
+  const stagedImage = ['attach-image', 'save-image'].includes(action) ? validateImage(input.image) : null
+  if (['attach-image', 'attach-region'].includes(action)) {
+    requireString(input.routeId, 'routeId', 200)
+    requireString(input.prdId, 'prdId', 200)
+    const rect = normaliseRect(input.rect)
+    if (!rect || Object.values(rect).some((number) => Math.abs(number) > 1000000)) throw invalid('rect is invalid')
+    if (typeof input.note !== 'undefined' && (typeof input.note !== 'string' || input.note.length > 10000)) throw invalid('note is invalid')
+    input = { ...input, rect }
+  }
+  if ((action === 'attach-image' || action === 'save-image' || stagedEvidence.length) && (!attachments || typeof attachments.saveImage !== 'function')) {
+    const error = new Error('image attachment service unavailable')
+    error.statusCode = 503
+    throw error
+  }
+
+  return serializeWrite(async () => {
+    const document = await readDocument()
+    let targetRoute
+    let updated = []
+    if (action === 'attach-image' || action === 'attach-region') {
+      targetRoute = document.routes.find((route) => route.id === input.routeId)
+      if (!targetRoute) throw invalid(`route not found: ${input.routeId}`)
+      const section = targetRoute.prd.find((item) => item.id === input.prdId)
+      if (!section) throw invalid(`PRD section not found: ${input.prdId}`)
+    } else {
+      const wanted = action === 'create-route'
+        ? requireString(input.routeId, 'routeId', 200)
+        : typeof input.route === 'string' && input.route ? input.route : document.activeRouteId
+      targetRoute = document.routes.find((route) => route.id === wanted)
+      const create = action === 'create-route' || input.addRoute === true
+      if (!targetRoute && !create) return { ok: false, routeId: wanted, width: 0, height: 0, updated: [], document }
+      if (!targetRoute) {
+        const routeId = requireString(action === 'create-route' ? input.routeId : wanted, 'route id', 200)
+        if (document.routes.some((route) => route.id === routeId)) throw invalid(`route id already exists: ${routeId}`)
+        const name = typeof input.name === 'string' ? requireString(input.name, 'name', 500) : routeId
+        const path = typeof input.path === 'string' ? requireString(input.path, 'path', 2000) : `/${routeId}`
+        const parentRouteId = typeof input.parentRouteId === 'string' && input.parentRouteId !== '' ? requireString(input.parentRouteId, 'parentRouteId', 200) : null
+        let parentRoute = null
+        if (parentRouteId !== null) {
+          parentRoute = document.routes.find((route) => route.id === parentRouteId)
+          if (!parentRoute) throw invalid(`parent route not found: ${parentRouteId}`)
+          let depth = 1
+          let ancestor = parentRoute
+          const seen = new Set([routeId])
+          while (ancestor) {
+            if (seen.has(ancestor.id)) throw invalid('route hierarchy contains a cycle')
+            seen.add(ancestor.id)
+            if (!ancestor.parentRouteId) break
+            depth += 1
+            ancestor = document.routes.find((route) => route.id === ancestor.parentRouteId)
+          }
+          if (depth >= 10) throw invalid('route nesting is limited to 10 levels')
+        }
+        targetRoute = { id: routeId, name, path, ...(parentRouteId ? { parentRouteId } : {}), width: 1440, height: 900, html: starterHtml(name), prd: [] }
+        document.routes.push(targetRoute)
+        updated.push('route')
+      }
+      const pathSet = new Set(document.routes.filter((route) => route.id !== targetRoute.id).map((route) => route.path))
+      const idSet = new Set(document.routes.filter((route) => route.id !== targetRoute.id).map((route) => route.id))
+      if (typeof input.name !== 'undefined') targetRoute.name = requireString(input.name, 'name', 500)
+      if (typeof input.path !== 'undefined') {
+        targetRoute.path = requireString(input.path, 'path', 2000)
+        if (pathSet.has(targetRoute.path)) throw invalid(`route path already exists: ${targetRoute.path}`)
+      }
+      if (typeof input.routeId === 'string' && input.routeId !== targetRoute.id && action !== 'create-route') throw invalid('routeId cannot rename an existing route')
+      if (idSet.has(targetRoute.id)) throw invalid(`route id already exists: ${targetRoute.id}`)
+      if (typeof input.width !== 'undefined') {
+        if (typeof input.width !== 'number' || !Number.isFinite(input.width) || input.width < 1 || input.width > 10000) throw invalid('width must be between 1 and 10000')
+        targetRoute.width = Math.round(input.width)
+      }
+      if (typeof input.height !== 'undefined') {
+        if (typeof input.height !== 'number' || !Number.isFinite(input.height) || input.height < 1 || input.height > 10000) throw invalid('height must be between 1 and 10000')
+        targetRoute.height = Math.round(input.height)
+      }
+      if (typeof input.html !== 'undefined') {
+        if (typeof input.html !== 'string' || !input.html.trim() || input.html.length > MAX_HTML_CHARS) throw invalid(`html must be non-empty and at most ${MAX_HTML_CHARS} characters`)
+        targetRoute.html = input.html
+        updated.push('html')
+      }
+      if (typeof input.prd !== 'undefined') {
+        targetRoute.prd = validatePrd(input.prd)
+        updated.push('prd')
+      }
+      if (typeof input.name !== 'undefined') updated.push('name')
+      if (typeof input.path !== 'undefined') updated.push('path')
+      if (typeof input.width !== 'undefined') updated.push('width')
+      if (typeof input.height !== 'undefined') updated.push('height')
+      if (stagedEvidence.length) {
+        const sectionId = requireString(input.evidencePrdId, 'evidencePrdId', 200)
+        const section = targetRoute.prd.find((entry) => entry.id === sectionId)
+        if (!section) throw invalid(`PRD section not found: ${sectionId}`)
+        const savedRefs = []
+        for (const evidence of stagedEvidence) {
+          const ref = await attachments.saveImage(attachmentInput(evidence.image))
+          savedRefs.push({ rect: evidence.rect, image: ref, ...(evidence.note ? { note: evidence.note } : {}) })
+        }
+        section.evidence.push(...savedRefs)
+        updated.push('evidence')
+      }
+      document.activeRouteId = targetRoute.id
+    }
+
+    if (action === 'attach-image' || action === 'attach-region') {
+      const section = targetRoute.prd.find((item) => item.id === input.prdId)
+      section.evidence ??= []
+      if (action === 'attach-image') {
+        const ref = await attachments.saveImage(attachmentInput(stagedImage))
+        section.evidence.push({ rect: input.rect, image: ref, ...(input.note ? { note: input.note } : {}) })
+      } else {
+        section.evidence.push({ rect: input.rect, region: true, createdAt: new Date().toISOString(), ...(input.note ? { note: input.note } : {}) })
+      }
+      updated = ['evidence']
+    } else if (action === 'save-image') {
+      const ref = await attachments.saveImage(attachmentInput(stagedImage))
+      return { ok: true, attachment: ref, revision: document.revision }
+    }
+    const saved = await persistDocument(document, document.revision)
+    return { ok: true, routeId: targetRoute.id, width: targetRoute.width, height: targetRoute.height, updated, document: saved }
+  })
 }
 
 /**
@@ -219,7 +494,7 @@ function registerTools(ctx) {
       const dispose = tools.register({
         name: 'prototype_apply',
         description:
-          'Write the prototype workbench: replace a route\'s prototype HTML, its route-specific viewport size, or its PRD sections. Use this instead of describing the change in prose when the user asks to build or edit a prototype page.',
+          'Use for an explicit user request to create or edit a product prototype/design. The composer shortcut only prepares an unsent prompt; it does not open the workbench or send a message. Create or update route HTML, viewport size, and PRD sections here; then tell the user to open the Prototype Workbench Conversation View from the View menu to inspect the result.',
         parameters: {
           route: { type: 'string', description: 'Route id to update. Omit to use the active route.' },
           name: { type: 'string', description: 'Human readable route name.' },
@@ -242,10 +517,25 @@ function registerTools(ctx) {
                 title: { type: 'string' },
                 body: { type: 'string' },
                 anchors: { type: 'array', items: { type: 'string' } },
+                evidence: { type: 'array', items: { type: 'object' } },
               },
             },
           },
-          addRoute: { type: 'boolean', description: 'Create the route when it does not exist yet.' },
+          addRoute: { type: 'boolean', description: 'Create the route when it does not exist yet (legacy-compatible).' },
+          createRoute: { type: 'boolean', description: 'Explicitly create a new route; route identifies its id.' },
+          action: { type: 'string', enum: ['apply', 'create-route'], description: 'Optional operation selector; defaults to apply.' },
+          routeId: { type: 'string', description: 'Route id when action=create-route.' },
+          parentRouteId: { type: 'string', description: 'Optional parent route id; nested routes are limited to 10 levels.' },
+          evidencePrdId: { type: 'string', description: 'PRD section id for any evidence items.' },
+          evidence: {
+            type: 'array',
+            description: 'Optional evidence images to attach to evidencePrdId; each item has rect, image {mediaType,dataBase64,name?}, and optional note.',
+            items: { type: 'object', properties: {
+              rect: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } } },
+              image: { type: 'object', properties: { mediaType: { type: 'string' }, dataBase64: { type: 'string' }, name: { type: 'string' } } },
+              note: { type: 'string' },
+            } },
+          },
         },
         output: {
           schema: {
@@ -272,58 +562,12 @@ function registerTools(ctx) {
         isConcurrencySafe: () => false,
         execute: async (args, exec) => {
           exec.signal.throwIfAborted()
-          const document = await readDocument()
-          const wanted = typeof args.route === 'string' && args.route !== '' ? args.route : document.activeRouteId
-          let route = document.routes.find((item) => item.id === wanted)
-          const updated = []
-          if (route === undefined) {
-            if (args.addRoute !== true) {
-              return { ok: false, routeId: wanted, width: 0, height: 0, updated: [] }
-            }
-            route = {
-              id: wanted || `route-${document.routes.length + 1}`,
-              name: typeof args.name === 'string' && args.name !== '' ? args.name : wanted,
-              path: typeof args.path === 'string' ? args.path : `/${wanted}`,
-              width: 1440,
-              height: 900,
-              html: starterHtml(wanted),
-              prd: [],
-            }
-            document.routes.push(route)
-            updated.push('route')
-          }
-          if (typeof args.name === 'string' && args.name !== '') {
-            route.name = args.name
-            updated.push('name')
-          }
-          if (typeof args.path === 'string' && args.path !== '') {
-            route.path = args.path
-            updated.push('path')
-          }
-          if (typeof args.width === 'number' && args.width > 0) {
-            route.width = Math.round(args.width)
-            updated.push('width')
-          }
-          if (typeof args.height === 'number' && args.height > 0) {
-            route.height = Math.round(args.height)
-            updated.push('height')
-          }
-          if (typeof args.html === 'string' && args.html.trim() !== '') {
-            route.html = args.html
-            updated.push('html')
-          }
-          if (Array.isArray(args.prd) && args.prd.length > 0) {
-            route.prd = args.prd
-            updated.push('prd')
-          }
-          const saved = await writeDocument({ ...document, activeRouteId: route.id })
-          return {
-            ok: true,
-            routeId: route.id,
-            width: saved.routes.find((item) => item.id === route.id)?.width ?? route.width,
-            height: saved.routes.find((item) => item.id === route.id)?.height ?? route.height,
-            updated,
-          }
+          const result = await applyAction(args.action === 'create-route' ? 'create-route' : 'apply', {
+            ...args,
+            ...(args.createRoute === true ? { addRoute: true } : {}),
+          }, ctx.get('attachments'))
+          const { document: _document, ...toolResult } = result
+          return toolResult
         },
       })
       return () => dispose()
@@ -483,13 +727,26 @@ function registerRoutes(ctx) {
                 sendJson(response, 405, { error: 'method not allowed' })
                 return
               }
+              if (path === `${PREFIX}/api/action`) {
+                if (request.method !== 'POST') {
+                  sendJson(response, 405, { error: 'method not allowed' })
+                  return
+                }
+                const body = await readBody(request)
+                const payload = JSON.parse(body)
+                const action = requireString(payload.action, 'action', 40)
+                const result = await applyAction(action, payload, ctx.get('attachments'))
+                sendJson(response, 200, result)
+                return
+              }
               if (path === `${PREFIX}/api/health`) {
                 sendJson(response, 200, { ok: true, name: NAME, dataDir: dataDir() })
                 return
               }
               sendJson(response, 404, { error: 'not found' })
             } catch (error) {
-              sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
+              const status = typeof error === 'object' && error !== null && Number.isInteger(error.statusCode) ? error.statusCode : error instanceof SyntaxError ? 400 : 500
+              sendJson(response, status, { error: error instanceof Error ? error.message : String(error) })
             }
           },
         }),
