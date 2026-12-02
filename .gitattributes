@@ -1,0 +1,9 @@
+# Normalise text to LF so a clone on another OS does not rewrite every file.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.woff binary
+*.woff2 binary
