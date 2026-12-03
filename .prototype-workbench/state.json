@@ -1,0 +1,84 @@
+{
+  "version": 2,
+  "revision": 0,
+  "activeRouteId": "mobile",
+  "activeTab": "demo",
+  "routes": [
+    {
+      "id": "home",
+      "name": "首页 Demo",
+      "path": "/",
+      "width": 1440,
+      "height": 900,
+      "html": "<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>首页 Demo</title>\n<style>\n  :root { color-scheme: light; }\n  * { box-sizing: border-box; }\n  body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n         background:#f6f7f9; color:#12161c; }\n  #hero { padding:72px 64px 56px; background:linear-gradient(180deg,#fff 0%,#f0f4ff 100%);\n          border-bottom:1px solid #e3e7ee; }\n  h1 { margin:0 0 12px; font-size:40px; letter-spacing:-.02em; }\n  p.sub { margin:0 0 28px; font-size:16px; color:#5a6472; max-width:52ch; line-height:1.6; }\n  button.primary { appearance:none; border:0; border-radius:10px; padding:12px 22px; font-size:15px;\n                   background:#2b5cff; color:#fff; cursor:pointer; font-weight:600; }\n  #grid { display:grid; grid-template-columns:repeat(3,1fr); gap:20px; padding:40px 64px; }\n  .card { background:#fff; border:1px solid #e6eaf1; border-radius:14px; padding:22px; min-height:120px; }\n  .card h3 { margin:0 0 8px; font-size:16px; }\n  .card p { margin:0; font-size:14px; color:#5a6472; line-height:1.55; }\n</style></head>\n<body>\n  <section id=\"hero\">\n    <h1>首页 Demo</h1>\n    <p class=\"sub\">在左侧选择路由，在画布上拖拽与缩放；右侧 PRD 会随画布选择自动定位。</p>\n    <button class=\"primary\" type=\"button\">开始体验</button>\n  </section>\n  <section id=\"grid\">\n    <div class=\"card\"><h3>路由尺寸独立</h3><p>每条路由绑定自己的宽高，切换时画布自动重排。</p></div>\n    <div class=\"card\"><h3>画布对象</h3><p>原型是画布上的可拖拽、可缩放对象，不是铺满的 iframe。</p></div>\n    <div class=\"card\"><h3>双向联动</h3><p>点选画布元素，右栏 PRD 定位到对应段落并允许标注。</p></div>\n  </section>\n</body></html>",
+      "prd": [
+        {
+          "id": "prd-home-1",
+          "title": "需求规则",
+          "body": "首页承载品牌曝光与主导航入口。首屏必须完整呈现主标题、副标题与主行动按钮。",
+          "anchors": [
+            "#hero",
+            "h1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "prd-home-2",
+          "title": "验收要点",
+          "body": "在 1440×900 视口下不出现横向滚动；主按钮在首屏可见且可点击。",
+          "anchors": [
+            "button.primary"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "prd-mx5xyqwa",
+          "title": "新章节",
+          "body": "",
+          "anchors": [],
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "mobile",
+      "name": "移动端 Demo",
+      "path": "/m",
+      "width": 375,
+      "height": 812,
+      "html": "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>移动端 Demo</title><style>*{box-sizing:border-box}body{margin:0;font-family:ui-sans-serif,system-ui,sans-serif;background:#f7f8fb;color:#111827}.app{min-height:100vh;display:flex;flex-direction:column}.bar{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:#fff;border-bottom:1px solid #eef0f5;font-weight:650}.bar small{color:#8b95a3;font-weight:500}.list{padding:14px;display:flex;flex-direction:column;gap:12px}.card{background:#fff;border:1px solid #eef0f5;border-radius:14px;padding:14px;box-shadow:0 1px 2px rgba(16,24,40,.05)}.card h3{margin:0 0 6px;font-size:15px}.card p{margin:0;color:#6b7280;font-size:12.5px;line-height:1.55}.fab{position:sticky;bottom:16px;margin:0 16px 16px;height:46px;border:0;border-radius:23px;background:#2b5cff;color:#fff;font-size:14px;font-weight:600}</style></head><body><div class=\"app\"><header class=\"bar\">我的工单 <small>3 条待处理</small></header><main class=\"list\"><div class=\"card\" id=\"ticket-a\"><h3>今天 · 印染车间 3 号线</h3><p>色差复检未通过，需在 14:00 前提交处置方案。</p></div><div class=\"card\" id=\"ticket-b\"><h3>明天 · 织布车间 1 号线</h3><p>设备点检计划已排定，等待班组长确认。</p></div><button class=\"fab\" id=\"primary-action\">新建工单</button></main></div></body></html>",
+      "prd": [
+        {
+          "id": "rules",
+          "title": "需求规则",
+          "body": "",
+          "anchors": [],
+          "evidence": []
+        },
+        {
+          "id": "acceptance",
+          "title": "验收要点",
+          "body": "",
+          "anchors": [],
+          "evidence": []
+        },
+        {
+          "id": "detail",
+          "title": "开发细则",
+          "body": "",
+          "anchors": [],
+          "evidence": []
+        }
+      ]
+    }
+  ],
+  "annotations": [
+    {
+      "id": "note-mx5ykik6",
+      "routeId": "mobile",
+      "prdId": "rules",
+      "selector": "",
+      "note": "测试"
+    }
+  ]
+}

@@ -136,6 +136,64 @@ window.__ModuleLoader__.load({
       return html + bridge
     }
 
+    /** Render PRD sections as the Markdown the Host parser accepts back. */
+    function prdToMarkdown(prd) {
+      var lines = []
+      prd.forEach(function (section) {
+        lines.push('## ' + section.title)
+        if (Array.isArray(section.anchors) && section.anchors.length > 0) lines.push('锚点：' + section.anchors.join(', '))
+        var body = typeof section.body === 'string' ? section.body.replace(/\s+$/, '') : ''
+        if (body !== '') {
+          lines.push('')
+          lines.push(body)
+        }
+        lines.push('')
+      })
+      return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '')
+    }
+
+    /** Parse the editor text back into sections, keeping ids and evidence. */
+    function parsePrdMarkdown(markdown, previous) {
+      var text = typeof markdown === 'string' ? markdown.replace(/\r\n/g, '\n') : ''
+      var re = /^##[ \t]+(.+)$/gm
+      var headings = []
+      var match
+      while ((match = re.exec(text)) !== null) headings.push({ title: match[1].trim(), start: match.index, end: re.lastIndex })
+      if (headings.length === 0) {
+        if (text.trim() === '') return []
+        throw new Error('PRD 需要用「## 标题」分节：当前文本里一个二级标题都没有')
+      }
+      var prior = Array.isArray(previous) ? previous : []
+      var claimed = {}
+      return headings.map(function (heading, index) {
+        var until = index + 1 < headings.length ? headings[index + 1].start : text.length
+        var chunk = text.slice(heading.end, until)
+        var anchors = []
+        var anchorLine = chunk.match(/^[ \t]*锚点[：:][ \t]*(.+)$/m)
+        if (anchorLine !== null) {
+          anchors = anchorLine[1].split(',').map(function (part) { return part.trim() }).filter(Boolean).slice(0, 40)
+          chunk = chunk.replace(anchorLine[0], '')
+        }
+        var body = chunk.replace(/^\s+|\s+$/g, '')
+        var existing = null
+        for (var i = 0; i < prior.length; i += 1) {
+          if (prior[i].title === heading.title && claimed[prior[i].id] !== true) {
+            existing = prior[i]
+            claimed[prior[i].id] = true
+            break
+          }
+        }
+        var section = {
+          id: existing !== null ? existing.id : 'prd-' + Date.now().toString(36) + '-' + index,
+          title: heading.title,
+          body: body,
+          anchors: anchors,
+        }
+        if (existing !== null && Array.isArray(existing.evidence) && existing.evidence.length > 0) section.evidence = existing.evidence
+        return section
+      })
+    }
+
     // ------------------------------------------------------------------ store
 
     /** Module-scoped document store shared by the panel and the chat tab. */
@@ -160,6 +218,7 @@ window.__ModuleLoader__.load({
       zoom: 1,
       autoFit: true,
       region: null,
+      hover: null,
       listeners: new Set(),
     }
 
@@ -351,10 +410,14 @@ window.__ModuleLoader__.load({
       '.pw-prdpane{box-sizing:border-box;min-width:0;min-height:0;border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-routebar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-region{position:absolute;z-index:5;border:1px solid #2b5cff;background:rgba(43,92,255,.16);pointer-events:none}' +
-      '.pw-frameoverlay{position:absolute;z-index:4;cursor:crosshair;background:transparent}' +
+      '.pw-surface{position:absolute;z-index:3;background:transparent;cursor:crosshair}' +
+      '.pw-marquee{position:absolute;z-index:7;box-sizing:border-box;border:1px dashed #2b5cff;background:rgba(43,92,255,.10);pointer-events:none}' +
+      '.pw-select{position:absolute;z-index:6;box-sizing:border-box;border:2px solid #2b5cff;border-radius:3px;box-shadow:0 0 0 2px rgba(43,92,255,.16);pointer-events:none}' +
+      '.pw-selectlabel{position:absolute;left:-2px;top:-19px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;border-radius:4px 4px 4px 0;background:#2b5cff;color:#fff;font:10.5px/1.5 ui-monospace,Menlo,Consolas,monospace}' +
+      '.pw-hoverbox{position:absolute;z-index:5;box-sizing:border-box;border:1px solid rgba(43,92,255,.55);background:rgba(43,92,255,.06);pointer-events:none}' +
       '.pw-regioncard{padding:10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;line-height:1.55}' +
       '.pw-regioncoords{font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}' +
-      '.pw-region-actions{position:absolute;z-index:7;display:flex;align-items:center;gap:6px;padding:6px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:8px;box-shadow:0 4px 16px rgba(15,23,42,.16);white-space:nowrap;transform-origin:top left}' +
+      '.pw-region-actions{position:absolute;z-index:9;display:flex;align-items:center;gap:6px;padding:6px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:8px;box-shadow:0 4px 16px rgba(15,23,42,.16);white-space:nowrap;transform-origin:top left}' +
       '.pw-sectionselect{max-width:220px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:6px;padding:4px 6px;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-history{display:flex;flex-direction:column;height:100%;min-height:0}' +
       '.pw-historylog{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}' +
@@ -362,6 +425,10 @@ window.__ModuleLoader__.load({
       '.pw-col+.pw-col{border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-colhead{display:flex;align-items:center;gap:6px;padding:8px 10px;font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dsw-alias-label-secondary,#8b95a3);border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-scroll{flex:1 1 auto;overflow:auto;min-height:0}' +
+      '.pw-md{flex:1 1 auto;min-height:0;width:100%;box-sizing:border-box;border:0;outline:none;resize:none;padding:10px 12px;background:transparent;color:var(--dsw-alias-label-primary,#1f2733);font:12px/1.7 ui-monospace,Menlo,Consolas,monospace;tab-size:2}' +
+      '.pw-mdbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;flex:0 0 auto}' +
+      '.pw-mdhint{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary,#8b95a3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+      '.pw-mdnotes{flex:0 0 auto;max-height:120px;overflow:auto;padding:6px 10px;border-top:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-route{padding:7px 9px;margin:3px 6px;border-radius:8px;cursor:pointer;border:1px solid transparent}' +
       '.pw-route:hover{background:var(--dsw-alias-bg-layer-2,#f5f7fb)}' +
       '.pw-route[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#eef2ff);border-color:var(--dsw-alias-brand-primary,#c7d4ff)}' +
@@ -374,7 +441,9 @@ window.__ModuleLoader__.load({
       '.pw-btn:hover{background:var(--dsw-alias-bg-layer-2,#f3f6fb)}' +
       '.pw-btn[data-primary="1"]{background:var(--dsw-alias-brand-primary);border-color:transparent;color:#fff;font-weight:600}' +
       '.pw-btn:disabled{opacity:.45;cursor:default}' +
-      '.pw-canvas{position:relative;flex:1 1 auto;min-height:200px;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab}' +
+      '.pw-canvas{position:relative;flex:1 1 auto;min-height:200px;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}' +
+      '.pw-canvas[data-mode="region"]{cursor:crosshair}' +
+      '.pw-canvas[data-mode="pick"]{cursor:cell}' +
       '.pw-canvas[data-panning="1"]{cursor:grabbing}' +
       '.pw-stage{position:absolute;left:0;top:0;transform-origin:0 0}' +
       '.pw-obj{position:absolute;border-radius:10px;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.16),0 1px 2px rgba(15,23,42,.10);border:1px solid var(--dsw-alias-border-l2,#dde3ec);overflow:hidden}' +
@@ -383,7 +452,7 @@ window.__ModuleLoader__.load({
       '.pw-objname{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
       '.pw-objsize{font-size:10.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums;margin-left:auto}' +
       '.pw-frame{border:0;display:block;background:#fff}' +
-      '.pw-handle{position:absolute;right:-5px;bottom:-5px;width:14px;height:14px;border-radius:4px;background:#2b5cff;border:2px solid #fff;cursor:nwse-resize}' +
+      '.pw-handle{position:absolute;z-index:8;width:14px;height:14px;border-radius:4px;background:#2b5cff;border:2px solid #fff;cursor:nwse-resize}' +
       '.pw-tools{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-prd{padding:8px 10px}' +
       '.pw-sec{border:1px solid var(--dsw-alias-border-l2,#e6eaf1);border-radius:9px;padding:9px 10px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1,#fff)}' +
@@ -605,7 +674,15 @@ window.__ModuleLoader__.load({
             var frame = frameRef.current
             if (frame === null || event.source !== frame.contentWindow) return
             var data = event.data
-            if (data === null || typeof data !== 'object' || data.__pw !== 1 || data.type !== 'picked') return
+            if (data === null || typeof data !== 'object' || data.__pw !== 1) return
+            if (data.type !== 'picked' && data.type !== 'hover') return
+            if (data.type === 'hover') {
+              var hoverBox = data.box
+              if (hoverBox === null || typeof hoverBox !== 'object') return
+              if (![hoverBox.left, hoverBox.top, hoverBox.width, hoverBox.height].every(function (part) { return typeof part === 'number' && Number.isFinite(part) })) return
+              setView({ hover: { selector: typeof data.selector === 'string' ? data.selector.slice(0, 400) : '', box: { left: hoverBox.left, top: hoverBox.top, width: hoverBox.width, height: hoverBox.height } } })
+              return
+            }
             if (typeof data.selector !== 'string' || data.selector.length === 0 || data.selector.length > 2000) return
             if (typeof data.tag !== 'string' || data.tag.length > 100) return
             var label = typeof data.label === 'string' ? data.label.slice(0, 90) : ''
@@ -688,6 +765,111 @@ window.__ModuleLoader__.load({
         [route.html],
       )
 
+      var pageBox = function (box) {
+        return {
+          left: (offset.x + box.left) * zoom + 'px',
+          top: (offset.y + 26 + box.top) * zoom + 'px',
+          width: Math.max(1, box.width * zoom) + 'px',
+          height: Math.max(1, box.height * zoom) + 'px',
+        }
+      }
+
+      /**
+       * Canvas-level gestures. Capture phase on the canvas keeps the host's own
+       * column splitters from claiming the drag, and keeps the marquee on the
+       * workbench surface instead of inside the prototype document.
+       */
+      useEffect(
+        function () {
+          var el = canvasRef.current
+          if (el === null) return
+          var isControl = function (target) {
+            return (
+              target !== null &&
+              target.nodeType === 1 &&
+              target.closest('.pw-region-actions, .pw-handle, .pw-objbar, .pw-routebar, .pw-tree, button, input, textarea, select, option, a') !== null
+            )
+          }
+          var startMarquee = function (event) {
+            var bounds = el.getBoundingClientRect()
+            var start = { x: event.clientX - bounds.left, y: event.clientY - bounds.top }
+            var current = { x: start.x, y: start.y, width: 0, height: 0 }
+            setMarquee(current)
+            var move = function (moveEvent) {
+              var x = moveEvent.clientX - bounds.left
+              var y = moveEvent.clientY - bounds.top
+              current = {
+                x: Math.min(start.x, x),
+                y: Math.min(start.y, y),
+                width: Math.abs(x - start.x),
+                height: Math.abs(y - start.y),
+              }
+              setMarquee(current)
+            }
+            var up = function () {
+              window.removeEventListener('mousemove', move)
+              window.removeEventListener('mouseup', up)
+              setMarquee(null)
+              if (current.width < 4 || current.height < 4) return
+              var left = current.x / zoom - offset.x
+              var top = current.y / zoom - offset.y - 26
+              var right = left + current.width / zoom
+              var bottom = top + current.height / zoom
+              var x0 = Math.max(0, Math.min(size.width, left))
+              var y0 = Math.max(0, Math.min(size.height, top))
+              var x1 = Math.max(0, Math.min(size.width, right))
+              var y1 = Math.max(0, Math.min(size.height, bottom))
+              if (x1 - x0 < 2 || y1 - y0 < 2) return
+              setView({ region: { x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) } })
+            }
+            window.addEventListener('mousemove', move)
+            window.addEventListener('mouseup', up)
+          }
+          var onDown = function (event) {
+            if (event.button !== 0) return
+            if (isControl(event.target)) return
+            if (mode === 'region') {
+              event.preventDefault()
+              event.stopPropagation()
+              startMarquee(event)
+              return
+            }
+            if (mode === 'pick') {
+              event.stopPropagation()
+              return
+            }
+            if (event.target !== el) return
+            event.stopPropagation()
+            beginDrag(event, 'pan')
+          }
+          var onWheel = function (event) {
+            event.preventDefault()
+            event.stopPropagation()
+            var bounds = el.getBoundingClientRect()
+            var cursorX = event.clientX - bounds.left
+            var cursorY = event.clientY - bounds.top
+            var factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
+            var next = Math.min(3, Math.max(0.1, zoom * factor))
+            if (Math.abs(next - zoom) < 0.001) return
+            setView({ zoom: Number(next.toFixed(3)), autoFit: false })
+            setOffset({
+              x: cursorX / next - (cursorX / zoom - offset.x),
+              y: cursorY / next - (cursorY / zoom - offset.y),
+            })
+          }
+          el.addEventListener('pointerdown', onDown, true)
+          el.addEventListener('wheel', onWheel, { passive: false })
+          return function () {
+            el.removeEventListener('pointerdown', onDown, true)
+            el.removeEventListener('wheel', onWheel)
+          }
+        },
+        [mode, zoom, offset.x, offset.y, size.width, size.height],
+      )
+
+      var hoverBox = viewState.hover !== null && viewState.hover.box ? viewState.hover.box : null
+      var selectedBox = viewState.selection !== null && viewState.selection.box ? viewState.selection.box : null
+
       return h(
         'div',
         { className: 'pw-col' },
@@ -698,32 +880,33 @@ window.__ModuleLoader__.load({
             'button',
             {
               className: 'pw-btn',
-              'data-primary': mode === 'region' ? '1' : undefined,
-              onClick: function () {
-                setView({ mode: mode === 'region' ? 'off' : 'region', region: null })
-              },
-              title: '在画布视口内拖拽选择矩形区域',
-            },
-            mode === 'region' ? '拖拽框选…' : '选择区域',
-          ),
-          h(
-            'button',
-            {
-              className: 'pw-btn',
               'data-primary': mode === 'pick' ? '1' : undefined,
               onClick: function () {
-                setView({ mode: mode === 'pick' ? 'off' : 'pick' })
+                setView({ mode: mode === 'pick' ? 'off' : 'pick', hover: null })
               },
-              title: '开启后点击画布内元素即可联动右侧 PRD',
+              title: '点选：在画布上单击元素，选中后可把元素标识与 PRD 条款发给模型',
             },
-            mode === 'pick' ? '选择中…' : '框选元素',
+            mode === 'pick' ? '点选中…' : '点选元素',
           ),
           h(
             'button',
             {
               className: 'pw-btn',
+              'data-primary': mode === 'region' ? '1' : undefined,
               onClick: function () {
-                setView({ zoom: Math.max(0.2, Number((zoom - 0.1).toFixed(2))), autoFit: false })
+                setView({ mode: mode === 'region' ? 'off' : 'region', region: null, hover: null })
+              },
+              title: '框选：在画布上拖拽出矩形区域，可以跨出原型边界',
+            },
+            mode === 'region' ? '框选中…' : '框选区域',
+          ),
+          h(
+            'button',
+            {
+              className: 'pw-btn',
+              title: '缩小（也可以在画布上滚动滚轮）',
+              onClick: function () {
+                setView({ zoom: Math.max(0.1, Number((zoom - 0.1).toFixed(2))), autoFit: false })
               },
             },
             '−',
@@ -733,8 +916,9 @@ window.__ModuleLoader__.load({
             'button',
             {
               className: 'pw-btn',
+              title: '放大（也可以在画布上滚动滚轮）',
               onClick: function () {
-                setView({ zoom: Math.min(2, Number((zoom + 0.1).toFixed(2))), autoFit: false })
+                setView({ zoom: Math.min(3, Number((zoom + 0.1).toFixed(2))), autoFit: false })
               },
             },
             '+',
@@ -757,12 +941,7 @@ window.__ModuleLoader__.load({
           {
             className: 'pw-canvas',
             ref: canvasRef,
-            'data-panning': undefined,
-            onMouseDown: function (event) {
-              if (event.button !== 0 || mode === 'region') return
-              if (event.target !== event.currentTarget) return
-              beginDrag(event, 'pan')
-            },
+            'data-mode': mode,
           },
           h(RouteTree, { state: state, onSelect: props.onSelectRoute, onAdd: props.onAddRoute }),
           h(
@@ -805,98 +984,134 @@ window.__ModuleLoader__.load({
               viewState.region !== null
                 ? h('div', { className: 'pw-region', style: { left: viewState.region.x + 'px', top: viewState.region.y + 26 + 'px', width: viewState.region.width + 'px', height: viewState.region.height + 'px' } })
                 : null,
-              marquee !== null
-                ? h('div', { className: 'pw-region', style: { left: marquee.x + 'px', top: (marquee.y + 26) + 'px', width: marquee.width + 'px', height: marquee.height + 'px' } })
-                : null,
-              viewState.region !== null
-                ? h('div', {
-                    className: 'pw-region-actions',
-                    style: { left: viewState.region.x + 'px', top: Math.max(0, viewState.region.y + viewState.region.height + 30) + 'px' },
-                    onMouseDown: function (event) { event.stopPropagation() },
-                  },
-                    h('button', {
-                      className: 'pw-btn',
-                      onClick: function () { if (typeof props.onDraftRegion === 'function') props.onDraftRegion(viewState.region) },
-                      title: '仅将所选区域坐标写入原生聊天草稿，不含截图、不发送',
-                    }, '加入对话草稿（仅坐标）'),
-                    h('select', {
-                      className: 'pw-sectionselect',
-                      value: route.prd.some(function (item) { return item.id === viewState.focusedPrdId }) ? viewState.focusedPrdId : '',
-                      'aria-label': '选择区域证据要附加的 PRD 章节',
-                      onChange: function (event) { setView({ focusedPrdId: event.target.value || null }) },
-                    },
-                      h('option', { value: '' }, route.prd.length === 0 ? '请先创建 PRD 章节' : '选择需求点…'),
-                      route.prd.map(function (item) { return h('option', { key: item.id, value: item.id }, item.title) }),
-                    ),
-                    h('button', {
-                      className: 'pw-btn',
-                      disabled: !route.prd.some(function (item) { return item.id === viewState.focusedPrdId }),
-                      onClick: function () {
-                        var target = route.prd.find(function (item) { return item.id === viewState.focusedPrdId })
-                        if (target && typeof props.onAttachRegion === 'function') props.onAttachRegion(target.id, viewState.region)
-                      },
-                      title: '将坐标作为区域证据附加到所选 PRD 章节',
-                    }, '附加到需求点'),
-                    h('button', { className: 'pw-btn', onClick: function () { setView({ region: null }) } }, '取消'),
-                  )
-                : null,
-              mode === 'region'
-                ? h('div', {
-                    className: 'pw-frameoverlay',
-                    style: { left: '0px', top: '26px', width: size.width + 'px', height: size.height + 'px' },
-                    onMouseDown: function (event) {
-                      if (event.button !== 0) return
-                      var bounds = event.currentTarget.getBoundingClientRect()
-                      var start = { x: (event.clientX - bounds.left) / zoom, y: (event.clientY - bounds.top) / zoom }
-                      marqueeRef.current = start
-                      var current = { x: start.x, y: start.y, width: 0, height: 0 }
-                      setMarquee(current)
-                      var move = function (moveEvent) {
-                        var x = (moveEvent.clientX - bounds.left) / zoom
-                        var y = (moveEvent.clientY - bounds.top) / zoom
-                        current = { x: Math.min(start.x, x), y: Math.min(start.y, y), width: Math.abs(x - start.x), height: Math.abs(y - start.y) }
-                        setMarquee(current)
-                      }
-                      var up = function () {
-                        if (current.width >= 2 && current.height >= 2) setView({ region: { x: Math.round(start.x + Math.min(0, current.x - start.x)), y: Math.round(start.y + Math.min(0, current.y - start.y)), width: Math.round(current.width), height: Math.round(current.height) } })
-                        marqueeRef.current = null
-                        setMarquee(null)
-                        window.removeEventListener('mousemove', move)
-                        window.removeEventListener('mouseup', up)
-                      }
-                      window.addEventListener('mousemove', move)
-                      window.addEventListener('mouseup', up)
-                      event.preventDefault()
-                    },
-                  })
-                : null,
-              h('div', {
-                className: 'pw-handle',
-                title: '拖拽调整画布对象尺寸',
-                onMouseDown: function (event) {
-                  beginDrag(event, 'resize')
-                },
-              }),
             ),
           ),
+          hoverBox !== null && (viewState.selection === null || viewState.hover === null || viewState.selection.selector !== viewState.hover.selector)
+            ? h('div', { className: 'pw-hoverbox', style: pageBox(hoverBox) })
+            : null,
+          selectedBox !== null
+            ? h(
+                'div',
+                { className: 'pw-select', style: pageBox(selectedBox) },
+                h('span', { className: 'pw-selectlabel' }, viewState.selection.selector),
+              )
+            : null,
+          mode === 'region'
+            ? h('div', { className: 'pw-surface', style: pageBox({ left: 0, top: 0, width: size.width, height: size.height }) })
+            : null,
+          marquee !== null
+            ? h('div', { className: 'pw-marquee', style: { left: marquee.x + 'px', top: marquee.y + 'px', width: marquee.width + 'px', height: marquee.height + 'px' } })
+            : null,
+          viewState.region !== null
+            ? h(
+                'div',
+                {
+                  className: 'pw-region-actions',
+                  style: { left: (offset.x + viewState.region.x) * zoom + 'px', top: (offset.y + 26 + viewState.region.y + viewState.region.height) * zoom + 8 + 'px' },
+                  onMouseDown: function (event) {
+                    event.stopPropagation()
+                  },
+                },
+                h(
+                  'button',
+                  {
+                    className: 'pw-btn',
+                    onClick: function () {
+                      if (typeof props.onDraftRegion === 'function') props.onDraftRegion(viewState.region)
+                    },
+                    title: '仅将所选区域坐标写入原生聊天草稿，不含截图、不发送',
+                  },
+                  '加入对话草稿（仅坐标）',
+                ),
+                h(
+                  'select',
+                  {
+                    className: 'pw-sectionselect',
+                    value: route.prd.some(function (item) { return item.id === viewState.focusedPrdId }) ? viewState.focusedPrdId : '',
+                    'aria-label': '选择区域证据要附加的 PRD 章节',
+                    onChange: function (event) {
+                      setView({ focusedPrdId: event.target.value || null })
+                    },
+                  },
+                  h('option', { value: '' }, route.prd.length === 0 ? '请先创建 PRD 章节' : '选择需求点…'),
+                  route.prd.map(function (item) { return h('option', { key: item.id, value: item.id }, item.title) }),
+                ),
+                h(
+                  'button',
+                  {
+                    className: 'pw-btn',
+                    disabled: !route.prd.some(function (item) { return item.id === viewState.focusedPrdId }),
+                    onClick: function () {
+                      var target = route.prd.find(function (item) { return item.id === viewState.focusedPrdId })
+                      if (target && typeof props.onAttachRegion === 'function') props.onAttachRegion(target.id, viewState.region)
+                    },
+                    title: '将坐标作为区域证据附加到所选 PRD 章节',
+                  },
+                  '附加到需求点',
+                ),
+                h('button', { className: 'pw-btn', onClick: function () { setView({ region: null }) } }, '取消'),
+              )
+            : null,
+          h('div', {
+            className: 'pw-handle',
+            title: '拖拽调整画布对象尺寸',
+            style: {
+              left: (offset.x + size.width) * zoom - 7 + 'px',
+              top: (offset.y + 26 + size.height) * zoom - 7 + 'px',
+            },
+            onMouseDown: function (event) {
+              beginDrag(event, 'resize')
+            },
+          }),
         ),
       )
     }
 
-    /** Right column: PRD sections, anchors and annotations. */
+    /** Right column: the PRD as one editable Markdown document. */
     function PrdPane(props) {
       var route = props.route
       var state = props.state
       var viewState = useStore(view)
-      var draft = useState({})
-      var drafts = draft[0]
-      var setDrafts = draft[1]
+      var textPair = useState(null)
+      var text = textPair[0]
+      var setText = textPair[1]
+      var errorPair = useState('')
+      var error = errorPair[0]
+      var setError = errorPair[1]
 
-      var notesFor = function (sectionId) {
-        return state.annotations.filter(function (note) {
-          return note.routeId === route.id && note.prdId === sectionId
-        })
+      var source = useMemo(
+        function () {
+          return prdToMarkdown(route.prd)
+        },
+        [route.prd],
+      )
+
+      useEffect(
+        function () {
+          setText(source)
+          setError('')
+        },
+        [route.id, source],
+      )
+
+      var value = text === null ? source : text
+
+      var commit = function (next) {
+        var sections
+        try {
+          sections = parsePrdMarkdown(next, route.prd)
+        } catch (failure) {
+          setError(String(failure && failure.message ? failure.message : failure))
+          return
+        }
+        setError('')
+        props.onSavePrd(sections)
       }
+
+      var notes = state.annotations.filter(function (note) {
+        return note.routeId === route.id
+      })
+      var focused = route.prd.some(function (item) { return item.id === viewState.focusedPrdId })
 
       return h(
         'div',
@@ -905,112 +1120,100 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'pw-colhead' },
           h('span', null, 'PRD 文档'),
+          h('span', { className: 'pw-badge' }, route.prd.length + ' 节'),
           h('span', { className: 'pw-spacer' }),
           h(
             'button',
             {
               className: 'pw-btn',
+              title: '在文末追加一个二级标题',
               onClick: function () {
-                props.onAddSection()
+                var next = value.replace(/\s+$/, '') + '\n\n## 新章节\n\n'
+                setText(next)
+                commit(next)
               },
             },
             '+ 章节',
           ),
+          h(
+            'button',
+            {
+              className: 'pw-btn',
+              'data-primary': '1',
+              title: '保存为 PRD 章节（⌘/Ctrl + Enter）',
+              onClick: function () {
+                commit(value)
+              },
+            },
+            '保存',
+          ),
         ),
-        h(
-          'div',
-          { className: 'pw-scroll pw-prd' },
-          route.prd.length === 0
-            ? h('div', { className: 'pw-empty' }, '还没有 PRD 章节。可以让 AI 生成，或点右上角新增。')
-            : route.prd.map(function (section) {
-                var focused = viewState.focusedPrdId === section.id
-                var notes = notesFor(section.id)
-                var matched =
-                  viewState.selection !== null &&
-                  (section.anchors.indexOf(viewState.selection.selector) >= 0 ||
-                    section.anchors.some(function (anchor) {
-                      return viewState.selection.selector.indexOf(anchor) >= 0
-                    }))
-                return h(
-                  'div',
-                  {
-                    key: section.id,
-                    className: 'pw-sec',
-                    'data-focus': focused || matched ? '1' : undefined,
+        error !== ''
+          ? h('div', { className: 'pw-saveerror', role: 'alert' }, error)
+          : null,
+        viewState.region !== null
+          ? h(
+              'div',
+              { className: 'pw-mdbar' },
+              h(
+                'span',
+                { className: 'pw-mdhint' },
+                '已框选 x=' + viewState.region.x + ' y=' + viewState.region.y + ' ' + viewState.region.width + '×' + viewState.region.height,
+              ),
+              h(
+                'select',
+                {
+                  className: 'pw-sectionselect',
+                  value: focused ? viewState.focusedPrdId : '',
+                  'aria-label': '区域证据要附加到的 PRD 章节',
+                  onChange: function (event) {
+                    setView({ focusedPrdId: event.target.value || null })
                   },
-                  h(
-                    'div',
-                    { className: 'pw-sectitle' },
-                    h('span', null, section.title),
-                    h('span', { className: 'pw-spacer' }),
-                    h(
-                      'button',
-                      {
-                        className: 'pw-btn',
-                        title: '把画布聚焦到该段落的锚点',
-                        onClick: function () {
-                          var frame = document.querySelector('.pw-frame')
-                          if (frame !== null && frame.contentWindow !== null && section.anchors.length > 0) {
-                            frame.contentWindow.postMessage(
-                              { __pw: 1, type: 'focus', selector: section.anchors[0] },
-                              '*',
-                            )
-                          }
-                          setView({ focusedPrdId: section.id })
-                        },
-                      },
-                      '定位',
-                    ),
-                  ),
-                  h(
-                    'div',
-                    { className: 'pw-secbody' },
-                    section.body === '' ? h('i', { style: { opacity: 0.5 } }, '（空）') : section.body,
-                  ),
-                  h(
-                    'div',
-                    null,
-                    section.anchors.map(function (anchor) {
-                      return h('span', { key: anchor, className: 'pw-anchor' }, anchor)
-                    }),
-                  ),
-                  Array.isArray(section.evidence) ? section.evidence.map(function (item, index) {
-                    return h('div', { key: 'ev-' + index, className: 'pw-note' }, item.region ? '区域证据 · ' + [item.rect.x, item.rect.y, item.rect.width, item.rect.height].join(', ') : '截图证据 · ' + (item.note || '已附加'))
-                  }) : null,
-                  notes.map(function (note) {
-                    return h(
-                      'div',
-                      { key: note.id, className: 'pw-note' },
-                      '标注 · ' + note.note + (note.selector ? '（' + note.selector + '）' : ''),
-                    )
-                  }),
-                  viewState.region !== null
-                    ? h('button', { className: 'pw-btn', style: { marginTop: 6 }, onClick: function () { props.onAttachRegion(section.id, viewState.region) } }, '附加所选区域到此章节')
-                    : null,
-                  h('textarea', {
-                    className: 'pw-area',
-                    style: { marginTop: 6 },
-                    placeholder: '为该段落写一条标注，回车提交',
-                    value: drafts[section.id] || '',
-                    onChange: function (event) {
-                      var next = Object.assign({}, drafts)
-                      next[section.id] = event.target.value
-                      setDrafts(next)
-                    },
-                    onKeyDown: function (event) {
-                      if (event.key !== 'Enter' || event.shiftKey) return
-                      event.preventDefault()
-                      var text = (drafts[section.id] || '').trim()
-                      if (text === '') return
-                      props.onAnnotate(section.id, text)
-                      var next = Object.assign({}, drafts)
-                      next[section.id] = ''
-                      setDrafts(next)
-                    },
-                  }),
-                )
+                },
+                h('option', { value: '' }, route.prd.length === 0 ? '请先创建 PRD 章节' : '选择章节…'),
+                route.prd.map(function (item) { return h('option', { key: item.id, value: item.id }, item.title) }),
+              ),
+              h(
+                'button',
+                {
+                  className: 'pw-btn',
+                  disabled: !focused,
+                  onClick: function () {
+                    var target = route.prd.find(function (item) { return item.id === viewState.focusedPrdId })
+                    if (target && typeof props.onAttachRegion === 'function') props.onAttachRegion(target.id, viewState.region)
+                  },
+                },
+                '附加',
+              ),
+            )
+          : null,
+        h('textarea', {
+          className: 'pw-md',
+          spellCheck: false,
+          'aria-label': 'PRD Markdown 源码',
+          value: value,
+          onChange: function (event) {
+            setText(event.target.value)
+          },
+          onBlur: function () {
+            if (text !== null && text !== source) commit(text)
+          },
+          onKeyDown: function (event) {
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+              event.preventDefault()
+              commit(value)
+            }
+          },
+        }),
+        notes.length > 0
+          ? h(
+              'div',
+              { className: 'pw-mdnotes' },
+              notes.slice(0, 6).map(function (note) {
+                return h('div', { key: note.id, className: 'pw-note' }, '标注 · ' + note.note + (note.selector ? '（' + note.selector + '）' : ''))
               }),
-        ),
+            )
+          : null,
       )
     }
 
@@ -1155,6 +1358,7 @@ window.__ModuleLoader__.load({
         var matched = findPrdSection(route, picked)
         setView({
           selection: picked,
+          hover: null,
           focusedPrdId: matched === null ? null : matched.id,
         })
       }
@@ -1322,6 +1526,14 @@ window.__ModuleLoader__.load({
                         body: '',
                         anchors: [],
                       })
+                    })
+                  })
+                },
+                onSavePrd: function (sections) {
+                  mutate(function (draft) {
+                    draft.routes.forEach(function (item) {
+                      if (item.id !== route.id) return
+                      item.prd = sections
                     })
                   })
                 },
