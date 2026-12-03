@@ -56,11 +56,14 @@ svg{display:block}
 .tab.on .ico{stroke-width:2.1}
 .tab span{letter-spacing:.2px}
 .home-indicator{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);width:134px;height:5px;border-radius:5px;background:rgba(4,8,33,.32)}
-/* independent AI button, floating above the tab bar */
-.ai-fab{position:absolute;z-index:41;right:18px;bottom:91px;width:56px;height:56px;border-radius:19px;background:var(--orange);color:#fff;display:grid;place-items:center;box-shadow:0 10px 24px rgba(243,115,33,.38),0 2px 6px rgba(243,115,33,.3);transition:transform .35s var(--pop),box-shadow .3s}
-.ai-fab .ico{width:26px;height:26px;stroke-width:1.9}
-.ai-fab:active{transform:scale(.92)}
-.fab-badge{position:absolute;top:-4px;right:-4px;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--ink);color:#fff;font-size:9px;font-weight:700;display:grid;place-items:center;border:2px solid var(--s0)}
+/* independent AI button: LEFTMOST item of the tab bar, same navigation as other tabs */
+.tab-ai{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:10px;font-weight:700;color:var(--orange)}
+.tab-ai .ai-orb{position:relative;width:34px;height:34px;border-radius:12px;background:var(--orange);color:#fff;display:grid;place-items:center;box-shadow:0 6px 14px rgba(243,115,33,.36);transition:transform .35s var(--pop)}
+.tab-ai .ai-orb .ico{width:20px;height:20px;stroke-width:2}
+.tab-ai:active .ai-orb{transform:scale(.88)}
+.tab-ai span{letter-spacing:.2px}
+.tab-divider{width:1px;height:30px;align-self:center;flex:0 0 1px;background:rgba(4,8,33,.1)}
+.fab-badge{position:absolute;top:-5px;right:-5px;min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:var(--ink);color:#fff;font-size:8px;font-weight:700;display:grid;place-items:center;border:1.5px solid #fff}
 
 /* toast */
 .toast{position:absolute;z-index:80;left:50%;bottom:110px;transform:translate(-50%,14px);padding:10px 16px;border-radius:13px;background:rgba(4,8,33,.9);color:#fff;font-size:11.5px;backdrop-filter:blur(12px);opacity:0;pointer-events:none;transition:.3s var(--spring);white-space:nowrap;max-width:320px;text-align:center}
@@ -115,10 +118,11 @@ function tabbar(active) {
   function t(slug, icon, label) {
     return '<button class="tab' + (active === slug ? ' on' : '') + '" data-go="' + slug + '"><svg class="ico"><use href="#' + icon + '"/></svg><span>' + label + '</span></button>'
   }
+  var ai = '<button class="tab-ai" data-go="chat" aria-label="打开 AI 助手"><span class="ai-orb"><svg class="ico"><use href="#i-spark"/></svg><i class="fab-badge">2</i></span><span>AI</span></button>'
   return '<nav class="tabbar"><div class="tabs">' +
+    ai + '<i class="tab-divider"></i>' +
     t('dashboard', 'i-grid', '可视化') + t('production', 'i-tool', '生产') + t('profile', 'i-user', '我的') +
-    '</div><button class="ai-fab" data-go="chat" aria-label="打开 AI 助手"><svg class="ico"><use href="#i-spark"/></svg><i class="fab-badge">2</i></button>' +
-    '<div class="home-indicator"></div></nav>'
+    '</div><div class="home-indicator"></div></nav>'
 }
 
 /* ---------------- shared JS (nav + toast) ---------------- */
@@ -452,7 +456,7 @@ const INDEX_BODY =
   '<button class="card" data-go="production"><span class="ci"><svg class="ico"><use href="#i-tool"/></svg></span><span class="ct"><b>生产管理</b><span>两行四列功能图标 + 四类通知 Tab 切换</span></span><span class="arrow">›</span></button>' +
   '<button class="card" data-go="profile"><span class="ci"><svg class="ico"><use href="#i-user"/></svg></span><span class="ct"><b>个人中心</b><span>个人信息 / AI 算力统计 / 修改密码 / 退出</span></span><span class="arrow">›</span></button>' +
   '<button class="card" data-go="chat"><span class="ci"><svg class="ico"><use href="#i-spark"/></svg></span><span class="ct"><b>AI 聊天</b><span>独立全屏会话，右上菜单 + 预置问答</span></span><span class="arrow">›</span></button>' +
-  '<div class="foot">在页面内点击底部标签或悬浮 AI 按钮可切换路由<br>也可使用画布左上角路由树直接跳转</div></div>'
+  '<div class="foot">在页面内点击底部标签栏（含最左侧 AI 按钮）可切换路由<br>也可使用画布左上角路由树直接跳转</div></div>'
 
 /* ---------------- emit files ---------------- */
 const outputs = {

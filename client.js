@@ -39,17 +39,19 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Compose `<dataDir>/state.json` without knowing the host platform: the
+     * Compose `<dataDir>/index.json` without knowing the host platform: the
      * health endpoint answers with a native path, so follow its separator.
+     * The readable layout keeps the index beside `pages/` and `evidence/`;
+     * `state.json` is only the legacy single-file document.
      * @param {string} dataDir - absolute directory reported by `/api/health`.
-     * @returns {string | null} the document path, or null when unusable.
+     * @returns {string | null} the index path, or null when unusable.
      */
     function statePathFromDataDir(dataDir) {
       if (typeof dataDir !== 'string' || dataDir === '') return null
       var trimmed = dataDir.replace(/[\\/]+$/, '')
       if (trimmed === '') return null
       var separator = trimmed.indexOf('\\') >= 0 ? '\\' : '/'
-      return trimmed + separator + 'state.json'
+      return trimmed + separator + 'index.json'
     }
 
     /**
@@ -64,7 +66,14 @@ window.__ModuleLoader__.load({
           return response.json()
         })
         .then(function (health) {
-          return statePathFromDataDir(health === null || health === undefined ? null : health.dataDir)
+          if (health === null || health === undefined) return null
+          // Current hosts describe the readable layout explicitly; `dataDir`
+          // stays as the fallback for hosts that predate the `layout` field.
+          var layout = health.layout
+          if (layout !== null && typeof layout === 'object' && typeof layout.index === 'string' && layout.index !== '') {
+            return layout.index
+          }
+          return statePathFromDataDir(health.dataDir)
         })
         .catch(function () {
           return null
@@ -160,6 +169,39 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Find the route a `navigate` message means: id first, then the exact
+     * `path`, then the path compared without leading slashes (the bridge writes
+     * `settings` from a link href, while stored paths may be `/settings`).
+     * @param {Array<object>} routes - the document routes.
+     * @param {string} slug - id or path sent by the prototype link.
+     * @returns {object | null} the matching route.
+     */
+    function resolveRouteTarget(routes, slug) {
+      if (!Array.isArray(routes) || typeof slug !== 'string') return null
+      var wanted = slug.trim()
+      if (wanted === '') return null
+      var byId = routes.find(function (item) {
+        return item !== null && typeof item === 'object' && item.id === wanted
+      })
+      if (byId) return byId
+      var byPath = routes.find(function (item) {
+        return item !== null && typeof item === 'object' && item.path === wanted
+      })
+      if (byPath) return byPath
+      var trimmed = wanted.replace(/^\/+/, '').replace(/\/+$/, '')
+      if (trimmed === '') return null
+      return (
+        routes.find(function (item) {
+          if (item === null || typeof item !== 'object' || typeof item.path !== 'string') return false
+          return item.path.replace(/^\/+/, '').replace(/\/+$/, '') === trimmed
+        }) || null
+      )
+    }
+
+    /** Set by Canvas: post an inbound `focus` message into its frame. */
+    var focusFrame = function () {}
+
+    /**
      * Append the canvas bridge to a route document. The bridge turns pointer
      * events inside the sandboxed frame into selector messages the canvas can
      * map back to PRD anchors.
@@ -168,6 +210,10 @@ window.__ModuleLoader__.load({
      */
     function withBridge(html) {
       if (typeof html !== 'string' || html === '') return ''
+      // Mode vocabulary: the host sends the user-facing `select` (and `region`),
+      // the frame works in `pick`; `select` maps to `pick` here so both halves
+      // agree. Messages back to the host are posted with an explicit `'*'`
+      // targetOrigin because the sandboxed frame is an opaque origin.
       var bridge =
         '<scr' +
         'ipt>(function(){' +
@@ -182,7 +228,7 @@ window.__ModuleLoader__.load({
         'if(ns.indexOf(a.name)>=0||a.name.indexOf("data-")===0)o[a.name]=String(a.value).slice(0,80)}return o}' +
         'var mode="off";' +
         'window.addEventListener("message",function(e){if(e.source!==parent)return;var d=e.data;if(!d||d.__pw!==1)return;' +
-        'if(d.type==="mode"&&(d.mode==="off"||d.mode==="pick"||d.mode==="region")){mode=d.mode}' +
+        'if(d.type==="mode"&&(d.mode==="off"||d.mode==="select"||d.mode==="pick"||d.mode==="region")){mode=(d.mode==="select"?"pick":d.mode)}' +
         'if(d.type==="focus"&&typeof d.selector==="string"&&d.selector.length<=2000){try{var t=document.querySelector(d.selector);if(t){t.scrollIntoView({block:"center",behavior:"smooth"});t.style.outline="2px solid currentColor";t.style.outlineOffset="2px";setTimeout(function(){t.style.outline="";t.style.outlineOffset=""},1600)}}catch(x){}}' +
         '});' +
         'document.addEventListener("mousedown",function(e){if(mode!=="pick")return;' +
@@ -328,6 +374,20 @@ window.__ModuleLoader__.load({
      * button is released outside the window or over a child frame.
      */
     /**
+     * Evidence images are served per session, so a Markdown link written before
+     * that rule existed (or copied between sessions) would 404. Rewrite the
+     * rendered `src` only — the stored Markdown stays byte-identical, otherwise
+     * every save would rewrite the user's own PRD text.
+     */
+    function evidenceSrc(src) {
+      var prefix = '/prototype-workbench/evidence/'
+      if (typeof src !== 'string' || src.indexOf(prefix) !== 0) return src
+      if (/[?&]sessionId=/.test(src)) return src
+      if (typeof currentSessionId !== 'string' || currentSessionId === '') return src
+      return src + (src.indexOf('?') >= 0 ? '&' : '?') + 'sessionId=' + encodeURIComponent(currentSessionId)
+    }
+
+    /**
      * Inline Markdown for the rendered PRD. Everything is escaped first, so a
      * prototype note can never inject markup into the workbench.
      */
@@ -341,7 +401,7 @@ window.__ModuleLoader__.load({
       out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
       out = out.replace(/(^|[\s(（])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
       out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (whole, alt, src) {
-        return '<img class="pw-mdimg" alt="' + alt + '" src="' + src.replace(/"/g, '&quot;') + '">'
+        return '<img class="pw-mdimg" alt="' + alt + '" src="' + evidenceSrc(src).replace(/"/g, '&quot;') + '">'
       })
       out = out.replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
       return out
@@ -724,6 +784,7 @@ window.__ModuleLoader__.load({
       '@keyframes pw-act-spin{to{transform:rotate(360deg)}}' +
       '.pw-act-label{flex:0 0 auto;background:linear-gradient(90deg,#8b95a3,#2b5cff,#8b95a3);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:pw-act-shimmer 2.4s ease-in-out infinite}' +
       '@keyframes pw-act-shimmer{0%{background-position:0 0}100%{background-position:-200% 0}}' +
+      '@media (prefers-reduced-motion: reduce){.pw-act-spin,.pw-act-label{animation:none !important}}' +
       '.pw-act-detail{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
       '.pw-act-time{flex:0 0 auto;font-variant-numeric:tabular-nums}' +
       '.pw-mdimg{display:block;max-width:100%;margin:6px 0;border:1px solid var(--dsw-alias-border-l1,#dfe5ee);border-radius:6px;background:#fff}' +
@@ -801,7 +862,11 @@ window.__ModuleLoader__.load({
       '.pw-sec[data-focus="1"]{border-color:#2b5cff;box-shadow:0 0 0 2px rgba(43,92,255,.14)}' +
       '.pw-sectitle{font-size:12.5px;font-weight:600;margin-bottom:5px;display:flex;gap:6px;align-items:center}' +
       '.pw-secbody{font-size:12px;line-height:1.62;color:var(--dsw-alias-label-primary,#4a5462);white-space:pre-wrap}' +
-      '.pw-anchor{display:inline-block;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;background:var(--dsw-alias-bg-layer-2,#f2f5fa);border-radius:5px;padding:1px 5px;margin:2px 3px 0 0;color:var(--dsw-alias-label-secondary,#6b7684)}' +
+      '.pw-anchorbar{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);background:var(--dsw-alias-bg-layer-1,#f8fafc);max-height:96px;overflow:auto}' +
+      '.pw-chip{display:inline-flex;align-items:center;max-width:100%;border:1px solid transparent;border-radius:11px;padding:3px 9px;font-size:13px;line-height:1.3;color:var(--dsw-alias-label-secondary,#5f6b7a);background:var(--dsw-alias-bg-base,#fff);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+      '.pw-chip:hover,.pw-chip:focus-visible{background:#f2f6ff;color:#2b5cff;outline:none}' +
+      '.pw-chip[data-active="1"]{border-color:#2b5cff;color:#2b5cff;background:#f2f6ff}' +
+      '.pw-chip-more{font-size:12px;color:var(--dsw-alias-label-tertiary,#8b96a5)}' +
       '.pw-note{font-size:11.5px;color:#2b5cff;background:rgba(43,92,255,.07);border-radius:7px;padding:5px 8px;margin-top:6px}' +
       '.pw-area{width:100%;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:7px;padding:6px;font-size:12px;font-family:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,#fff);resize:vertical;min-height:38px}' +
       '.pw-list{padding:14px}' +
@@ -1098,7 +1163,16 @@ window.__ModuleLoader__.load({
           })
           .then(function (result) {
             var payload = result === null || result === undefined ? {} : result
-            var path = typeof payload.path === 'string' && payload.path !== '' ? payload.path : null
+            var read = function (key) {
+              return typeof payload[key] === 'string' && payload[key] !== '' ? payload[key] : null
+            }
+            // Newer hosts name the exact file they revealed; pointing the copy
+            // fallback at that file beats handing the user a workspace folder.
+            var pagePath = read('pagePath')
+            var prdPath = read('prdPath')
+            var ordered = props.prefer === 'page' ? [pagePath, prdPath] : [prdPath, pagePath]
+            var specific = ordered[0] !== null ? ordered[0] : ordered[1]
+            var path = specific !== null ? specific : read('path')
             if (payload.revealed === true && path !== null) {
               showHint('已打开：' + path)
               return undefined
@@ -1125,7 +1199,7 @@ window.__ModuleLoader__.load({
             className: 'pw-btn',
             type: 'button',
             'data-pw-reveal': props.target === 'evidence' ? 'evidence' : 'state',
-            title: typeof props.title === 'string' && props.title !== '' ? props.title : '在文件管理器中显示该工作区的 state.json',
+            title: typeof props.title === 'string' && props.title !== '' ? props.title : '在文件管理器中显示该工作区的索引文件（index.json，页面与 PRD 分文件存放）',
             disabled: busy,
             onClick: reveal,
           },
@@ -1164,6 +1238,10 @@ window.__ModuleLoader__.load({
       var marquee = marqueePair[0]
       var setMarquee = marqueePair[1]
       var viewState = useStore(view)
+      // Read the latest autoFit inside the ResizeObserver without re-running its
+      // effect: a manual zoom must survive a container resize.
+      var autoFitRef = useRef(viewState.autoFit !== false)
+      autoFitRef.current = viewState.autoFit !== false
       var mode = viewState.mode
       var zoom = viewState.zoom
       var offset = props.offset
@@ -1238,7 +1316,7 @@ window.__ModuleLoader__.load({
         setCapturing(true)
         captureRegion(viewState.region)
           .then(function (result) {
-            return fetch(apiUrl('/prototype-workbench/api/evidence'), {
+            return fetch(apiUrl('evidence'), {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
@@ -1293,6 +1371,8 @@ window.__ModuleLoader__.load({
           var el = canvasRef.current
           if (el === null || typeof ResizeObserver === 'undefined') return
           var observer = new ResizeObserver(function () {
+            // Only the auto-fit view tracks the container; a user zoom stays put.
+            if (autoFitRef.current === false) return
             fit()
           })
           observer.observe(el)
@@ -1309,6 +1389,11 @@ window.__ModuleLoader__.load({
           function onMessage(event) {
             var frame = frameRef.current
             if (frame === null || event.source !== frame.contentWindow) return
+            // The prototype frame is sandboxed without `allow-same-origin`, so its
+            // messages carry the opaque origin `'null'`; a frame that does keep
+            // same-origin reports `location.origin`. No single fixed origin covers
+            // both, and `event.source` already binds the message to this frame.
+            if (event.origin !== 'null' && event.origin !== location.origin) return
             var data = event.data
             if (data === null || typeof data !== 'object' || data.__pw !== 1) return
             if (data.type === 'snapshot') {
@@ -1326,7 +1411,7 @@ window.__ModuleLoader__.load({
             if (data.type === 'hover') {
               var hoverBox = data.box
               if (hoverBox === null || typeof hoverBox !== 'object') return
-              if (![hoverBox.left, hoverBox.top, hoverBox.width, hoverBox.height].every(function (part) { return typeof part === 'number' && Number.isFinite(part) })) return
+              if (![hoverBox.left, hoverBox.top, hoverBox.width, hoverBox.height].every(function (part) { return typeof part === 'number' && Number.isFinite(part) && Math.abs(part) <= 1000000 })) return
               setView({ hover: { selector: typeof data.selector === 'string' ? data.selector.slice(0, 400) : '', box: { left: hoverBox.left, top: hoverBox.top, width: hoverBox.width, height: hoverBox.height } } })
               return
             }
@@ -1368,6 +1453,24 @@ window.__ModuleLoader__.load({
           frame.contentWindow.postMessage({ __pw: 1, type: 'mode', mode: mode }, '*')
         },
         [mode, route.id, route.html],
+      )
+
+      /** Publish the PRD → canvas focus channel; the bridge scrolls and highlights. */
+      useEffect(
+        function () {
+          var send = function (selector) {
+            if (typeof selector !== 'string' || selector === '' || selector.length > 2000) return
+            var frame = frameRef.current
+            if (frame === null || frame.contentWindow === null) return
+            frame.contentWindow.postMessage({ __pw: 1, type: 'focus', selector: selector }, '*')
+          }
+          focusFrame = send
+          return function () {
+            // Clear only when nothing newer took over the channel.
+            if (focusFrame === send) focusFrame = function () {}
+          }
+        },
+        [],
       )
 
       var beginDrag = function (event, kind) {
@@ -1496,7 +1599,12 @@ window.__ModuleLoader__.load({
                 probe(current.x, current.y, 'marquee-end')
                 return
               }
-              if (current.width < 4 || current.height < 4) return
+              if (current.width < 4 || current.height < 4) {
+                // A press that crossed the click threshold but never grew into a
+                // real region is still a pick, not a dead press.
+                probe(current.x + current.width / 2, current.y + current.height / 2, 'marquee-end')
+                return
+              }
               var left = current.x / zoom - offset.x
               var top = current.y / zoom - offset.y - 26
               var right = left + current.width / zoom
@@ -1519,11 +1627,11 @@ window.__ModuleLoader__.load({
           var onDown = function (event) {
             if (event.button !== 0) return
             if (dragRef.current !== null || endDragRef.current !== null) {
-              // A gesture that never saw its release must not block the next press.
+              // Finalise the stale gesture, then keep handling this press: the
+              // release that never arrived must not swallow the next click.
               if (endDragRef.current !== null) endDragRef.current()
               dragRef.current = null
               setDragging(false)
-              return
             }
             if (isControl(event.target)) return
             if (event.target !== null && event.target.nodeType === 1 && event.target.classList.contains('pw-surface')) {
@@ -1613,6 +1721,7 @@ window.__ModuleLoader__.load({
             {
               className: 'pw-btn',
               title: '缩小（也可以在画布上滚动滚轮）',
+              'aria-label': '缩小画布',
               onClick: function () {
                 setView({ zoom: Math.max(0.1, Number((zoom - 0.1).toFixed(2))), autoFit: false })
               },
@@ -1625,6 +1734,7 @@ window.__ModuleLoader__.load({
             {
               className: 'pw-btn',
               title: '放大（也可以在画布上滚动滚轮）',
+              'aria-label': '放大画布',
               onClick: function () {
                 setView({ zoom: Math.min(3, Number((zoom + 0.1).toFixed(2))), autoFit: false })
               },
@@ -1643,8 +1753,9 @@ window.__ModuleLoader__.load({
           ),
           h(RevealPathButton, {
             target: 'state',
+            prefer: 'page',
             label: '📁 位置',
-            title: '在文件管理器中显示该工作区的 state.json —— 路由 HTML 与 PRD 都保存在这个文件里',
+            title: '在文件管理器中显示当前页面的 page.html（路由 HTML 每页一个文件，PRD 另有 prd.md）',
           }),
           h('span', { className: 'pw-spacer' }),
           h('span', { className: 'pw-badge', title: '当前路由视口尺寸' }, route.width + ' × ' + route.height),
@@ -2176,7 +2287,9 @@ window.__ModuleLoader__.load({
           var sections = parsePrdMarkdown(text, route.prd)
           lastCommitted.current = prdToMarkdown(sections)
           setError('')
-          if (typeof props.onSavePrd === 'function') props.onSavePrd(sections)
+          // Name the route the text came from: the pane may have been re-keyed
+          // to another route while a debounce was still pending.
+          if (typeof props.onSavePrd === 'function') props.onSavePrd(route.id, sections)
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause))
         }
@@ -2261,6 +2374,21 @@ window.__ModuleLoader__.load({
           : null
 
       var notes = Array.isArray(route.annotations) ? route.annotations : []
+      // Anchors of the document being edited, flattened into the bar above the
+      // editor. Parsed from the live Markdown (not the saved route.prd) so a
+      // freshly typed 「锚点：」 line already targets the new selector.
+      var anchorChips = []
+      try {
+        parsePrdMarkdown(markdown, route.prd).forEach(function (section) {
+          if (!Array.isArray(section.anchors) || section.anchors.length === 0) return
+          anchorChips.push({ title: section.title, anchors: section.anchors })
+        })
+      } catch (error) {
+        anchorChips = []
+      }
+      var activeSection = viewState.selection !== null ? findPrdSection(route, viewState.selection) : null
+      var visibleChips = anchorChips.slice(0, 12)
+      var hiddenChips = anchorChips.length - visibleChips.length
 
       return h(
         'div',
@@ -2296,19 +2424,52 @@ window.__ModuleLoader__.load({
           h('button', { className: 'pw-btn', onClick: function () { commit(markdown) }, title: '立刻保存（编辑内容也会自动保存）' }, '保存'),
           h(RevealPathButton, {
             target: 'state',
+            prefer: 'prd',
             label: '📁 位置',
             align: 'right',
-            title: '在文件管理器中显示该工作区的 state.json —— PRD 正文就存在这个文件里',
+            title: '在文件管理器中显示当前路由的 prd.md（PRD 正文按路由分文件存放）',
           }),
         ),
         error !== '' ? h('div', { className: 'pw-mdhint pw-mdhint-error', role: 'alert' }, error) : null,
         regionBar,
+        anchorChips.length > 0
+          ? h(
+              'div',
+              {
+                className: 'pw-anchorbar',
+                'aria-label': 'PRD 锚点，点击把画布上对应元素滚动到视口并高亮',
+                onPointerDown: function (event) { event.stopPropagation() },
+                onClick: function (event) { event.stopPropagation() },
+              },
+              visibleChips.map(function (chip, index) {
+                return h(
+                  'button',
+                  {
+                    type: 'button',
+                    key: chip.title + ':' + index,
+                    className: 'pw-chip',
+                    'data-active': activeSection !== null && activeSection.title === chip.title ? '1' : undefined,
+                    title: chip.title + ' · ' + chip.anchors.join(' / '),
+                    'aria-label': '定位到画布元素 ' + chip.anchors[0],
+                    onClick: function (event) {
+                      // A chip must never start a canvas gesture or reach the editor.
+                      event.preventDefault()
+                      event.stopPropagation()
+                      focusFrame(chip.anchors[0])
+                    },
+                  },
+                  chip.title + ' · ' + chip.anchors.join(' / '),
+                )
+              }),
+              hiddenChips > 0 ? h('span', { className: 'pw-chip-more' }, '还有 ' + hiddenChips + ' 节') : null,
+            )
+          : null,
         pane === 'source'
           ? h('textarea', {
               className: 'pw-md',
               value: markdown,
               spellCheck: false,
-              onChange: function (event) { setMarkdown(event.target.value) },
+              onChange: function (event) { scheduleCommit(event.target.value) },
               onBlur: function (event) { commit(event.target.value) },
               onKeyDown: function (event) {
                 if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -2700,8 +2861,10 @@ window.__ModuleLoader__.load({
                   setView({ selection: null, hover: null, region: null, focusedPrdId: null })
                 },
                 onNavigate: function (slug) {
-                  var target = state.routes.find(function (item) { return item.id === slug })
-                  if (target) mutate(function (draft) { draft.activeRouteId = slug })
+                  // Links may carry a route id or the route path; resolve both so
+                  // a prototype link does not silently do nothing.
+                  var target = resolveRouteTarget(state.routes, slug)
+                  if (target) mutate(function (draft) { draft.activeRouteId = target.id })
                 },
                 onAddRoute: function (parentId) {
                   var id = 'route-' + Date.now().toString(36)
@@ -2752,15 +2915,16 @@ window.__ModuleLoader__.load({
                   })
                 },
                 onSavePrd: function (routeId, sections) {
-                  // A draft flushed on unmount names the route it was typed in, which may
-                  // no longer be the active one; fall back to this render's route.
-                  var targetId = typeof routeId === 'string' && routeId !== '' ? routeId : route.id
-                  var body = Array.isArray(sections) ? sections : routeId
-                  if (!Array.isArray(body)) return
+                  // Write strictly by id. A debounced save can outlive the route it
+                  // was typed in, and falling back to "whatever is rendered now"
+                  // would write one page's PRD onto another.
+                  if (typeof routeId !== 'string' || routeId === '') return
+                  if (!Array.isArray(sections)) return
+                  if (!state.routes.some(function (item) { return item.id === routeId })) return
                   mutate(function (draft) {
                     draft.routes.forEach(function (item) {
-                      if (item.id !== targetId) return
-                      item.prd = body
+                      if (item.id !== routeId) return
+                      item.prd = sections
                     })
                   })
                 },

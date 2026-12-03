@@ -34,41 +34,51 @@ plugin_manager action=install_bundle target=<本仓库绝对路径>
 
 ## 数据与接口
 
-**每个工作区一份文档**，放在该工作区根目录下，因此不同工作区的原型互不干扰、随项目一起提交：
+**每个工作区一份自己的原型目录**，固定放在该工作区根下，随项目一起提交，不同工作区互不干扰：
 
 ```
-<workspaceRoot>/.prototype-workbench/state.json
+<workspaceRoot>/prototype/
+├─ index.json                  # 只存元数据：名称/路径/视口/revision/文件指针
+├─ pages/<slug>-<routeId>/
+│  ├─ page.html                # 原型页面本体
+│  └─ prd.md                   # PRD 正文（Markdown，唯一事实源）
+├─ evidence/                   # 画布区域截图（PNG）
+└─ migrated.json               # 仅在导入安装级旧文档时出现
 ```
 
-目录不存在时自动新建。没有会话上下文（或解析不到工作区）时退回旧的全局目录 `$DSH_HOME/prototype-workbench/state.json`；如果全局文档存在而工作区还没有文档，会把它**复制**进当前工作区一次，旧数据不丢。
+`index.json` 里没有 HTML 与 PRD 正文，只有指针，所以 `page.html`、`prd.md` 可以直接看、直接改。
+
+迁移：旧的隐藏目录 `.prototype-workbench/` 与其中的 `state.json` 在首次读取时自动搬到新布局，旧目录整体改名 `.prototype-workbench.migrated/` 保留回滚；安装级 `$DSH_HOME/prototype-workbench/` 只导入一次（在 `migrated.json` 里认领来源）。
+
+解析不到工作区时 **fail-closed**：带了 `sessionId` 却解析不出工作区根 → 读返回 409、写一律拒绝，绝不静默回退到别人的目录；完全不带 `sessionId` 的调用只能读安装级旧文档，写会被 403。
 
 Host 侧注册的是不需要 shell token 的前缀路由（`ctx.inject(['webServer'])`），会话通过 `?sessionId=` 指定：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/prototype-workbench/api/health` | `{ ok, name, dataDir, workspaceRoot, legacyDir }` |
-| GET | `/prototype-workbench/api/state` | 整个工作台文档（routes / activeTab / annotations） |
+| GET | `/prototype-workbench/api/health` | `{ ok, dataDir, workspaceRoot, layout:{index,pages,evidence}, warnings }` |
+| GET | `/prototype-workbench/api/state` | 整个工作台文档（内存形状不变：`routes[].html` / `routes[].prd`） |
 | PUT | `/prototype-workbench/api/state` | 兼容整文档覆盖写，body 上限 32 MB；传入较旧 revision 返回 409 |
 | POST | `/prototype-workbench/api/action` | 共享 Host 操作：apply / create-route / attach-region / attach-image / save-image |
+| POST | `/prototype-workbench/api/evidence` | 上传区域截图（base64 PNG，≤16 MB），返回带 `sessionId` 的 `url` |
+| GET | `/prototype-workbench/evidence/<name>.png` | 按会话解析；跨会话或匿名一律 404 |
+| GET | `/prototype-workbench/vendor/*` | quill / turndown / html2canvas 静态资源 |
+| POST | `/prototype-workbench/api/reveal` | 在文件管理器中定位文件；`ok`（拿到路径）与 `revealed`（真打开）分开 |
 
-`state.json` 结构要点：
+所有路由都做同源校验（`sec-fetch-site` 不属于 `same-origin`/`none` 直接 403），写请求额外要求 `content-type: application/json`。
 
-```jsonc
-{
-  "version": 2,
-  "revision": 0,
-  "activeRouteId": "home",
-  "activeTab": "review",
-  "routes": [
-    { "id": "home", "name": "首页 Demo", "path": "/",
-      "parentRouteId": null,
-      "width": 1440, "height": 900, "html": "<!doctype html>…",
-      "prd": [ { "id": "rules", "title": "需求规则", "body": "…", "anchors": ["#hero"],
-                 "evidence": [ { "rect": {"x": 1, "y": 2, "width": 30, "height": 20}, "region": true } ] } ] }
-  ],
-  "annotations": [ { "routeId": "home", "prdId": "rules-1", "selector": "#hero", "note": "…" } ]
-}
+`prd.md` 用二级标题分节，锚点写在节首，正文里可以放图片：
+
+```markdown
+## 列表排序
+锚点：#order-table, button.refresh
+
+按创建时间倒序；刷新按钮保留当前筛选。
+
+![选中区域 100×60](/prototype-workbench/evidence/abc123def.png?sessionId=…)
 ```
+
+章节 id 由标题确定性派生（`prd-` + 标题 sha1 前 6 位），所以同一份 md 每次读盘得到同一组 id，锚点与画布选区的关联不会漂移。
 
 ## 工具
 

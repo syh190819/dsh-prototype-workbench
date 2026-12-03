@@ -1,0 +1,324 @@
+'use strict'
+
+/**
+ * Client-half tests. `client.js` is a browser bundle registered through
+ * `window.__ModuleLoader__`, so it cannot be imported directly under Node.
+ * These tests slice the pure functions out of the published source and
+ * evaluate them in one `new Function` body: no build step, no dependencies,
+ * and the same bytes the browser runs.
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const SOURCE = fs.readFileSync(path.join(HERE, '..', 'client.js'), 'utf8')
+const LINES = SOURCE.split('\n')
+
+/** Slice one top-level `function name(` declaration out of the client factory. */
+function sliceFunction(name) {
+  const start = LINES.findIndex((line) => line.startsWith('    function ' + name + '('))
+  assert.notEqual(start, -1, 'client.js no longer declares function ' + name)
+  let end = -1
+  for (let index = start + 1; index < LINES.length; index += 1) {
+    if (LINES[index] === '    }') {
+      end = index
+      break
+    }
+  }
+  assert.notEqual(end, -1, 'client.js function ' + name + ' is unterminated')
+  return LINES.slice(start, end + 1).join('\n')
+}
+
+/** Evaluate a set of sibling functions together so mutual references resolve. */
+function loadClientFunctions(names, sessionId) {
+  const source = names.map(sliceFunction).join('\n')
+  // eslint-disable-next-line no-new-func
+  const factory = new Function('currentSessionId', source + '\nreturn { ' + names.join(', ') + ' }')
+  return factory(sessionId === undefined ? null : sessionId)
+}
+
+const client = loadClientFunctions([
+  'evidenceSrc',
+  'escapeAngle',
+  'markdownInline',
+  'markdownBlocks',
+  'prdToMarkdown',
+  'parsePrdMarkdown',
+  'markdownToEditorHtml',
+  'resolveRouteTarget',
+])
+
+// ---------------------------------------------------------------------------
+// markdownInline
+// ---------------------------------------------------------------------------
+
+test('markdownInline escapes markup before styling it', () => {
+  assert.equal(client.markdownInline('<b>x</b> & y'), '&lt;b&gt;x&lt;/b&gt; &amp; y')
+})
+
+test('evidenceSrc binds the current session at render time only', () => {
+  const bound = loadClientFunctions(['evidenceSrc', 'markdownInline'], 'sid-1')
+  assert.equal(bound.evidenceSrc('/prototype-workbench/evidence/a.png'), '/prototype-workbench/evidence/a.png?sessionId=sid-1')
+  assert.equal(bound.evidenceSrc('/prototype-workbench/evidence/a.png?v=2'), '/prototype-workbench/evidence/a.png?v=2&sessionId=sid-1')
+  assert.equal(bound.evidenceSrc('/prototype-workbench/evidence/a.png?sessionId=old'), '/prototype-workbench/evidence/a.png?sessionId=old')
+  assert.equal(bound.evidenceSrc('https://example.com/a.png'), 'https://example.com/a.png')
+  assert.equal(client.evidenceSrc('/prototype-workbench/evidence/a.png'), '/prototype-workbench/evidence/a.png')
+  const html = bound.markdownInline('![cap](/prototype-workbench/evidence/a.png)')
+  assert.ok(html.includes('src="/prototype-workbench/evidence/a.png?sessionId=sid-1"'), html)
+  assert.ok(html.includes('alt="cap"'))
+})
+
+test('markdownInline renders code, strong, del, em, images and links', () => {
+  const inline = client.markdownInline
+  assert.equal(inline('`a<b>`'), '<code>a&lt;b&gt;</code>')
+  assert.equal(inline('**bold**'), '<strong>bold</strong>')
+  assert.equal(inline('~~gone~~'), '<del>gone</del>')
+  assert.equal(inline('*em*'), '<em>em</em>')
+  assert.equal(inline('![alt](/e/x.png)'), '<img class="pw-mdimg" alt="alt" src="/e/x.png">')
+  assert.equal(
+    inline('[doc](https://example.com/a)'),
+    '<a href="https://example.com/a" target="_blank" rel="noreferrer">doc</a>',
+  )
+  // A javascript: URL is not treated as a link (the regex only accepts http(s)).
+  assert.ok(!inline('[x](javascript:alert(1))').includes('<a '))
+})
+
+// ---------------------------------------------------------------------------
+// markdownBlocks
+// ---------------------------------------------------------------------------
+
+test('markdownBlocks classifies every block kind', () => {
+  const markdown = [
+    '## 标题',
+    '正文',
+    '',
+    '- a',
+    '- b',
+    '',
+    '> 引用',
+    '',
+    '```',
+    'code',
+    '```',
+    '',
+    '---',
+  ].join('\n')
+  const kinds = client.markdownBlocks(markdown).map((block) => block.kind)
+  assert.deepEqual(kinds, ['h2', 'p', 'list', 'quote', 'code', 'hr'])
+})
+
+test('markdownBlocks raw slices round-trip to the source', () => {
+  const markdown = '## A\n\n本文\n\n1. one\n2. two\n\n> q\n'
+  for (const block of client.markdownBlocks(markdown)) {
+    assert.equal(markdown.slice(block.start, block.end), block.raw)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// prdToMarkdown / parsePrdMarkdown
+// ---------------------------------------------------------------------------
+
+test('prdToMarkdown writes the heading, the anchor line and the body', () => {
+  const markdown = client.prdToMarkdown([
+    { id: 'prd-a', title: '登录', body: '必须支持 Enter 提交。', anchors: ['#form', '[data-testid="go"]'] },
+    { id: 'prd-b', title: '空条款', body: '', anchors: [] },
+  ])
+  assert.equal(
+    markdown,
+    '## 登录\n锚点：#form, [data-testid="go"]\n\n必须支持 Enter 提交。\n\n## 空条款\n',
+  )
+})
+
+test('parsePrdMarkdown recovers titles, anchors and bodies', () => {
+  const sections = client.parsePrdMarkdown(
+    '## 登录\n锚点：#form, #go\n\n必须支持 Enter。\n\n## 空条款\n',
+    [],
+  )
+  assert.equal(sections.length, 2)
+  assert.equal(sections[0].title, '登录')
+  assert.deepEqual(sections[0].anchors, ['#form', '#go'])
+  assert.equal(sections[0].body, '必须支持 Enter。')
+  assert.equal(sections[1].title, '空条款')
+  assert.deepEqual(sections[1].anchors, [])
+  assert.equal(sections[1].body, '')
+  assert.ok(sections[0].id.startsWith('prd-'))
+})
+
+test('parsePrdMarkdown keeps ids and evidence of matching titles only once', () => {
+  const previous = [
+    { id: 'prd-login', title: '登录', body: '', anchors: [], evidence: [{ url: '/evidence/a.png' }] },
+  ]
+  const sections = client.parsePrdMarkdown('## 登录\n\n新正文\n\n## 登录\n\n第二节\n', previous)
+  assert.equal(sections[0].id, 'prd-login')
+  assert.deepEqual(sections[0].evidence, [{ url: '/evidence/a.png' }])
+  // The second section with the same title must not steal the same id.
+  assert.notEqual(sections[1].id, 'prd-login')
+})
+
+test('parsePrdMarkdown rejects text without a second-level heading', () => {
+  assert.throws(() => client.parsePrdMarkdown('正文，没有标题', []), /## 标题/)
+  assert.deepEqual(client.parsePrdMarkdown('   ', []), [])
+})
+
+test('prdToMarkdown → parsePrdMarkdown preserves the document', () => {
+  const original = [
+    { id: 'prd-x', title: 'A', body: 'line1\nline2', anchors: ['.a', '#b'] },
+    { id: 'prd-y', title: 'B', body: '', anchors: [] },
+  ]
+  const parsed = client.parsePrdMarkdown(client.prdToMarkdown(original), original)
+  assert.deepEqual(
+    parsed.map((section) => ({ id: section.id, title: section.title, body: section.body, anchors: section.anchors })),
+    original.map((section) => ({ id: section.id, title: section.title, body: section.body, anchors: section.anchors })),
+  )
+})
+
+// ---------------------------------------------------------------------------
+// markdownToEditorHtml
+// ---------------------------------------------------------------------------
+
+test('markdownToEditorHtml maps each block to the editor markup', () => {
+  const toHtml = client.markdownToEditorHtml
+  assert.equal(toHtml('## T'), '<h2>T</h2>')
+  assert.equal(toHtml('text'), '<p>text</p>')
+  assert.equal(toHtml('> q'), '<blockquote>q</blockquote>')
+  assert.equal(toHtml('- a\n- b'), '<ul><li>a</li><li>b</li></ul>')
+  assert.equal(toHtml('1. a\n2. b'), '<ol><li>a</li><li>b</li></ol>')
+  assert.equal(toHtml('---'), '<hr>')
+  assert.equal(toHtml('```\nx<y\n```'), '<pre>x&lt;y</pre>')
+})
+
+// ---------------------------------------------------------------------------
+// htmlToMarkdown — needs Turndown + a DOM, unavailable under node --test
+// ---------------------------------------------------------------------------
+
+test('htmlToMarkdown needs the browser Turndown bundle', (t) => {
+  // The function reads window.TurndownService; there is no DOM here, and the
+  // conversion itself is exercised by the headless interaction probe instead.
+  t.skip('Turndown/DOM are browser-only; covered by the headless mount probe')
+})
+
+// ---------------------------------------------------------------------------
+// resolveRouteTarget (navigate: id first, then path)
+// ---------------------------------------------------------------------------
+
+const ROUTES = [
+  { id: 'home', path: '/' },
+  { id: 'settings', path: '/settings/' },
+  { id: 'detail', path: 'detail' },
+]
+
+test('resolveRouteTarget matches a route id first', () => {
+  assert.equal(client.resolveRouteTarget(ROUTES, 'settings').id, 'settings')
+  assert.equal(client.resolveRouteTarget(ROUTES, 'home').id, 'home')
+})
+
+test('resolveRouteTarget falls back to an exact path', () => {
+  assert.equal(client.resolveRouteTarget(ROUTES, '/').id, 'home')
+  assert.equal(client.resolveRouteTarget(ROUTES, '/settings/').id, 'settings')
+})
+
+test('resolveRouteTarget compares paths without leading slashes', () => {
+  assert.equal(client.resolveRouteTarget(ROUTES, 'settings').id, 'settings')
+  assert.equal(client.resolveRouteTarget(ROUTES, '/detail').id, 'detail')
+})
+
+test('resolveRouteTarget returns null when nothing matches', () => {
+  assert.equal(client.resolveRouteTarget(ROUTES, 'missing'), null)
+  assert.equal(client.resolveRouteTarget(ROUTES, ''), null)
+  assert.equal(client.resolveRouteTarget(ROUTES, '   '), null)
+  assert.equal(client.resolveRouteTarget(null, 'home'), null)
+  assert.equal(client.resolveRouteTarget(ROUTES, 42), null)
+})
+
+// ---------------------------------------------------------------------------
+// Source-level guards for the fixes that live inside component closures.
+// Each one fails if the corresponding optimisation is reverted.
+// ---------------------------------------------------------------------------
+
+test('P0-2: the screenshot POST does not double-prefix the API path', () => {
+  assert.ok(!SOURCE.includes("apiUrl('/prototype-workbench/api/evidence')"))
+  assert.ok(SOURCE.includes("fetch(apiUrl('evidence')"))
+})
+
+test('P1-3: the bridge accepts the host vocabulary `select` as `pick`', () => {
+  assert.ok(SOURCE.includes('d.mode==="select"'))
+  assert.ok(SOURCE.includes('(d.mode==="select"?"pick":d.mode)'))
+})
+
+test('P1-4: a sub-4px marquee falls back to a pick probe', () => {
+  assert.ok(SOURCE.includes("probe(current.x + current.width / 2, current.y + current.height / 2, 'marquee-end')"))
+})
+
+test('P1-5: the source textarea schedules a debounced save', () => {
+  assert.ok(SOURCE.includes('onChange: function (event) { scheduleCommit(event.target.value) }'))
+  assert.ok(!SOURCE.includes('onChange: function (event) { setMarkdown(event.target.value) }'))
+})
+
+test('P1-6: saves always carry the route id they belong to', () => {
+  assert.ok(SOURCE.includes('props.onSavePrd(route.id, sections)'))
+  assert.ok(!SOURCE.includes('props.onSavePrd(sections)'))
+  assert.ok(SOURCE.includes('if (typeof routeId !== \'string\' || routeId === \'\') return'))
+})
+
+test('P1-7: a container resize respects a manual zoom', () => {
+  assert.ok(SOURCE.includes('if (autoFitRef.current === false) return'))
+})
+
+test('P1-8: a stale gesture does not swallow the next press', () => {
+  const block = SOURCE.slice(
+    SOURCE.indexOf('if (dragRef.current !== null || endDragRef.current !== null) {'),
+    SOURCE.indexOf('if (isControl(event.target)) return'),
+  )
+  assert.ok(block.includes('setDragging(false)'))
+  assert.ok(!/setDragging\(false\)\s*return/.test(block))
+})
+
+test('P2-12: bridge messages are checked against origin and source', () => {
+  assert.ok(SOURCE.includes("if (event.origin !== 'null' && event.origin !== location.origin) return"))
+  assert.ok(SOURCE.includes('event.source !== frame.contentWindow'))
+})
+
+test('P2-13: navigate resolves by id and by path', () => {
+  assert.ok(SOURCE.includes('var target = resolveRouteTarget(state.routes, slug)'))
+})
+
+test('P2-15: symbol-only buttons expose an accessible name', () => {
+  assert.ok(SOURCE.includes("'aria-label': '缩小画布'"))
+  assert.ok(SOURCE.includes("'aria-label': '放大画布'"))
+})
+
+test('P2-16: animations respect prefers-reduced-motion', () => {
+  assert.ok(SOURCE.includes('@media (prefers-reduced-motion: reduce){.pw-act-spin,.pw-act-label{animation:none !important}}'))
+})
+
+test('P2-19: PRD anchor chips post focus into the frame', () => {
+  assert.ok(SOURCE.includes('frame.contentWindow.postMessage({ __pw: 1, type: \'focus\', selector: selector }, \'*\')'))
+  assert.ok(SOURCE.includes("className: 'pw-anchorbar'"))
+  assert.ok(SOURCE.includes("'data-active': activeSection !== null"))
+  assert.ok(SOURCE.includes('focusFrame(chip.anchors[0])'))
+  assert.ok(SOURCE.includes('parsePrdMarkdown(markdown, route.prd)'))
+  assert.ok(SOURCE.includes("'还有 ' + hiddenChips + ' 节'"))
+  assert.ok(!SOURCE.includes("className: 'pw-anchorlist'"))
+})
+
+test('reveal fallback points at the readable index.json, not the legacy state.json', () => {
+  assert.ok(SOURCE.includes("trimmed + separator + 'index.json'"))
+  assert.ok(!SOURCE.includes("trimmed + separator + 'state.json'"))
+  assert.ok(SOURCE.includes('layout.index'))
+  assert.ok(SOURCE.includes("props.prefer === 'page' ? [pagePath, prdPath]"))
+})
+
+test('session-bound evidence URLs are a render-time rewrite, never a data rewrite', () => {
+  assert.ok(SOURCE.includes("var prefix = '/prototype-workbench/evidence/'"))
+  assert.ok(SOURCE.includes('evidenceSrc(src).replace'))
+  // The Markdown pipeline itself must stay untouched: only markdownInline maps
+  // a src through evidenceSrc, and prdToMarkdown never mentions the session.
+  const toMarkdown = sliceFunction('prdToMarkdown')
+  assert.ok(!toMarkdown.includes('evidenceSrc'))
+  const inline = sliceFunction('markdownInline')
+  assert.ok(inline.includes('evidenceSrc(src)'))
+})

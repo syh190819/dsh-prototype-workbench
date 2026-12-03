@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 process.env.DSH_HOME = await mkdtemp(join(tmpdir(), 'prototype-workbench-test-'))
-const { applyAction, normaliseDocument } = await import('../index.js')
-const stateFile = join(process.env.DSH_HOME, 'prototype-workbench', 'state.json')
+const { applyAction, internals, normaliseDocument } = await import('../index.js')
+const stateFile = join(process.env.DSH_HOME, 'prototype-workbench', 'index.json')
 
 async function state() {
   return JSON.parse(await readFile(stateFile, 'utf8'))
@@ -48,15 +48,20 @@ test('shared actions create routes, attach regions/images, and advance revisions
   }
   await assert.rejects(applyAction('create-route', { routeId: 'checkout-level-11', parentRouteId, path: '/checkout/11' }), /limited to 10 levels/)
 
+  // Section ids are derived from titles when the Markdown is parsed back, so read
+  // the stored document to learn the id the rest of the flow must use.
+  const storedDocument = await internals.readDocument(internals.workspacePaths(undefined))
+  const prdId = storedDocument.routes.find((route) => route.id === 'checkout').prd[0].id
+
   const region = await applyAction('attach-region', {
-    routeId: 'checkout', prdId: 'checkout-prd', rect: { x: 4, y: 5, width: 40, height: 20 }, note: 'selected region',
+    routeId: 'checkout', prdId, rect: { x: 4, y: 5, width: 40, height: 20 }, note: 'selected region',
   })
   assert.equal(region.document.revision, 11)
   assert.equal(region.document.routes.find((route) => route.id === 'checkout').prd[0].evidence[0].region, true)
 
   let received
   const image = await applyAction('attach-image', {
-    routeId: 'checkout', prdId: 'checkout-prd', rect: { x: 1, y: 2, width: 30, height: 20 },
+    routeId: 'checkout', prdId, rect: { x: 1, y: 2, width: 30, height: 20 },
     image: { mediaType: 'image/png', dataBase64: Buffer.from('image bytes').toString('base64'), name: 'screen.png' },
   }, { saveImage: async (input) => { received = input; return { attachmentId: 'sha256:image', mediaType: input.mediaType, bytes: input.data.length, width: 1, height: 1, name: input.name } } })
   assert.equal(received.data.toString(), 'image bytes')

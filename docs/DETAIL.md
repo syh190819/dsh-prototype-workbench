@@ -27,6 +27,7 @@
 - **拖拽一定能结束**：所有拖拽（拖对象、拖平移、拖手柄、拖框选、拖分隔条）走同一个 `trackPointer(onMove, onEnd)` 收口——拖拽期间给画布/body 打 `data-dragging`，CSS 把原型 iframe 设为 `pointer-events:none`（否则指针滑进 iframe 后父窗口收不到 mouseup，拖拽会卡住）；结束信号除了 `pointerup/mouseup`，还包括 `pointercancel`、窗口 `blur`、页面隐藏、`Esc`。同一时刻只允许一个拖拽（重复 `pointerdown` 被忽略，新的按下会先清掉残留状态）。
 - **点选与框选（同一个「选取」开关）**：工具条只有一个「选取」按钮，点选还是框选由动作决定——按下后位移不超过 3px 算**点选**（松手时用 `elementFromPoint` 取该位置的元素，画布上留下高亮框与 selector 标签，另有更淡的 hover 框跟随）；拖动超过 3px 算**框选**（拉出虚线矩形，松手后在画布层生成区域）。两种结果都会在画布上弹出**浮层操作条**：点选条是「选择器 + 发给模型 + 取消」，框选条是「加入草稿 / 选择章节 / 附加 / 发给模型 / 取消」。`Esc` 取消当前手势并退出选取模式。
 - **需求文档**：右侧是一个**富文本编辑器**（Quill 2），标题/列表/代码块/引用都是真样式；切换「源码」可看和改整份 Markdown。编辑器里的 HTML 在每次变更后经 Turndown 转回 Markdown 再按 `## 标题` 分节解析，因此 `##` 分节、`锚点：a, b`、章节 id 复用等规则与纯文本时代完全一致——Markdown 仍是唯一落盘格式。Quill 的静态资源由 Host 的 `/prototype-workbench/vendor/*` 提供（`vendor/quill.js`、`vendor/quill.snow.css`、`vendor/turndown.js`，均为本地文件），本地加载失败时回落到 jsDelivr CDN；两者都失败则提示切到「源码」直接改 Markdown。文本域上方显示区域框选坐标、目标章节与「附加」按钮。
+- **锚点条（锚点定位就在编辑器里）**：编辑器正上方一条 `.pw-anchorbar`，把当前 Markdown 里**有锚点的章节**渲染成 chip（`标题 · selector`，最多 12 个，超出显示「还有 N 节」）。点 chip → 画布向 iframe 发 `{__pw:1,type:'focus',selector}`，桥内 `scrollIntoView` 并给元素加一圈 1.6 秒的高亮描边；反过来，画布点选命中某章节时对应 chip 带 `data-active`。锚点条在编辑器容器之外、画布手势之上，点击不会误触画布。
 
 ## Tab
 
@@ -38,7 +39,7 @@
 
 - 尺寸属于**路由**，不属于画布视图：切换路由时画布对象自动换成新路由的宽高，视图缩放随之重新适配（`min(可用宽/route.width, 可用高/route.height, 1)`，下限 0.2）。
 - 顶栏右侧的徽标显示当前路由尺寸，画布工具条显示当前显示比例；两者不同——前者是设计视口，后者是屏幕上的缩放。
-- 所有改动（HTML、尺寸、PRD、标注、当前路由与 Tab）都防抖 350 ms 后整体写回 `state.json`，刷新与重启后原样恢复。
+- 所有改动（HTML、尺寸、PRD、标注、当前路由与 Tab）都防抖 350 ms 后整体写回工作区的 `prototype/` 文件树（每路由 `page.html` + `prd.md`，外加 `index.json`），刷新与重启后原样恢复。
 
 ## 联动流程
 
@@ -47,7 +48,7 @@
 3. 命中元素后画布上出现高亮框与 selector 标签，浮层操作条提供「发给模型」；右栏富文本按锚点精确匹配、再包含匹配、最后按可见文字前 12 字模糊匹配并滚动定位。
 4. 框选时画布层画虚线矩形，松手把矩形换算回页面坐标并夹进 `[0, route 视口]`，浮动操作条贴在矩形下方。
 5. 对框选区域，浮层操作栏可直接把坐标作为区域证据写入（需选目标章节），或「发给模型」把「路由 + 区域坐标 + 命中的 PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写进原生聊天草稿；不自动发送。保存状态会区分未保存、保存中、成功、失败；失败时提供重试或冲突提示。
-6. 截图不依赖父窗口读 iframe（sandbox 是不透明源，父窗口拿不到 DOM）：桥接脚本在 iframe 内部按需插入 `/prototype-workbench/vendor/html2canvas.min.js`，对 `document.body` 的指定矩形跑 `html2canvas` → `toDataURL('image/png')` → `postMessage` 回画布。20 秒超时；原型里若有跨域图片导致画布被污染，返回可读错误而不是静默失败。PNG 经 `POST /prototype-workbench/api/evidence` 落成 `<工作区>/.prototype-workbench/evidence/<随机名>.png`（≤16MB），再由 `GET /prototype-workbench/evidence/<name>.png?sessionId=` 读回；PRD 里只写一行 Markdown 图片语法，Markdown 仍是唯一落盘格式。
+6. 截图不依赖父窗口读 iframe（sandbox 是不透明源，父窗口拿不到 DOM）：桥接脚本在 iframe 内部按需插入 `/prototype-workbench/vendor/html2canvas.min.js`，对 `document.body` 的指定矩形跑 `html2canvas` → `toDataURL('image/png')` → `postMessage` 回画布。20 秒超时；原型里若有跨域图片导致画布被污染，返回可读错误而不是静默失败。PNG 经 `POST /prototype-workbench/api/evidence` 落成 `<工作区>/prototype/evidence/<随机名>.png`（≤16MB），再由 `GET /prototype-workbench/evidence/<name>.png?sessionId=` 读回；PRD 里只写一行 Markdown 图片语法，Markdown 仍是 PRD 的唯一落盘格式。
 7. 区域浮层操作条上的「截图到需求点」把截图追加到目标章节正文末尾（`![选中区域 W×H（导出 Npx）](…png?sessionId=…)`），富文本编辑器里立刻可见。
 
 ### 点选元素 → 带回 PRD 条款
@@ -64,7 +65,21 @@
 
 ## 数据
 
-每个**工作区**一份文档：`<workspaceRoot>/.prototype-workbench/state.json`，通过 Host 的 `/prototype-workbench/api/state` 读写，不触碰 profile 或会话数据。目录缺失时自动新建；旧版的全局文档 `$DSH_HOME/prototype-workbench/state.json` 会作为迁移源，第一次读取时复制进当前工作区，之后不再读它。字段说明见仓库根目录 `README.md`。
+每个**工作区**一个**可见文件夹**：`<workspaceRoot>/prototype/`，通过 Host 的 `/prototype-workbench/api/state` 读写，不触碰 profile 或会话数据。里面是给人看、也给人改的可读文件：
+
+- `index.json` — 只存元数据（路由 id/名称/路径/父子关系/视口、`files` 相对路径、标注、`revision`、`activeRouteId`），不含 HTML 与 PRD 正文；
+- `pages/<slug>-<routeId>/page.html` — 该路由的完整原型文档；
+- `pages/<slug>-<routeId>/prd.md` — 该路由的 PRD（`## 标题` 分节，可选 `锚点：a, b` 行）；
+- `evidence/` — 区域截图 PNG。
+
+写入先写临时文件再 `rename`，逐个路由落盘后再更新 `index.json`；`index.json` 损坏会报错而不是被清空，`page.html` 缺失时该路由退化为空文档占位。旧的隐藏目录 `.prototype-workbench/` 会在首次读取时迁移进 `prototype/` 并改名 `.prototype-workbench.migrated/`（保留可回滚）；再旧的全局文档 `$DSH_HOME/prototype-workbench/state.json` 只读导入一次，认领标记为 `prototype/migrated.json`。字段说明见仓库根目录 `README.md`。
+
+几条保护：
+
+- **fail-closed**：带 `sessionId` 但解析不出工作区根时，读返回 409、写一律拒绝，绝不静默回退到全局目录（否则会把别人的原型写成自己的）；完全不带 `sessionId` 的调用只能读安装级旧文档，写被 403。
+- **同源校验**：所有路由检查 `sec-fetch-site`（非 `same-origin`/`none` 直接 403），写请求要求 `content-type: application/json`，挡住跨站表单与简单请求。
+- **超长章节护栏**：某节正文 > 20,000 字符时（典型的重复转义事故）读出来标记 `oversized` 并截断显示，`/api/health` 的 `warnings` 计数；回写时若能按「同路由 + 同序号 + 同标题」匹配回原文就自动恢复，匹配不上则 409 拒绝，避免把半截内容覆盖回文件。
+- **章节 id 稳定**：id 由标题确定性派生（`prd-` + 标题 sha1 前 6 位），同一份 `prd.md` 每次读盘得到同一组 id，锚点条与画布选区的关联不会漂移。
 
 ## 工具
 

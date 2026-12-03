@@ -2,7 +2,7 @@
   "name": "@local/dsh-prototype-workbench",
   "version": "0.1.0",
   "private": true,
-  "description": "Three-column prototype workbench: route tree, draggable iframe canvas with per-route sizes, PRD pane, and a sidebar chat tab.",
+  "description": "In-conversation prototype workbench: floating route tree, pick/marquee canvas with wheel zoom, Markdown-authoritative PRD edited as rich text, and a single-source-of-truth policy injected into the system prompt.",
   "type": "module",
   "icon": "icon.svg",
   "main": "index.js",

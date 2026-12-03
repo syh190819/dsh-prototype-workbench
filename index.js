@@ -13,10 +13,12 @@
  * it needs from the context, so a profile that lays packages out differently
  * still loads it.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile, access } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 /** Stable identifier shared with the browser half. */
 const NAME = 'dsh-prototype-workbench'
@@ -24,11 +26,16 @@ const NAME = 'dsh-prototype-workbench'
 const PREFIX = '/prototype-workbench'
 
 /**
- * Folder owned by this plugin *inside each workspace*. The path is fixed and
- * relative on purpose: every workspace carries its own prototype document, so
- * the same plugin can be open in several workspaces without bleeding state.
+ * Folder owned by this plugin *inside each workspace*. The path is fixed,
+ * relative and visible (no leading dot) on purpose: people open it in the file
+ * manager, so `prototype/` must be a normal folder, and every workspace carries
+ * its own document instead of bleeding state into its neighbours.
  */
-const DATA_SUBDIR = '.prototype-workbench'
+const DATA_SUBDIR = 'prototype'
+/** Previous hidden folder name, still migrated on first read. */
+const OLD_DATA_SUBDIR = '.prototype-workbench'
+/** Where a migrated hidden folder is parked (kept for rollback, never deleted). */
+const MIGRATED_DATA_SUBDIR = '.prototype-workbench.migrated'
 
 /**
  * Resolve the legacy, install-wide data directory. Only used as a fallback
@@ -46,12 +53,133 @@ function statePath() {
 }
 
 /**
+ * Layout of a workspace's workbench folder. `index.json` carries metadata only;
+ * every route owns a readable `page.html` and `prd.md` under `pages/`, so the
+ * folder can be browsed (and edited) without a JSON viewer.
+ *
  * @param {string | null | undefined} root - workspace root, when known.
- * @returns {{ dir: string, file: string }} where this workspace's document lives.
+ * @returns {{ dir: string, index: string, file: string, pages: string, evidence: string, legacy: string, marker: string, oldDir: string, retiredDir: string }} absolute paths.
  */
 function workspacePaths(root) {
   const dir = typeof root === 'string' && root !== '' ? join(root, DATA_SUBDIR) : dataDir()
-  return { dir, file: join(dir, 'state.json') }
+  const index = join(dir, 'index.json')
+  const inWorkspace = typeof root === 'string' && root !== ''
+  return {
+    dir,
+    index,
+    // Legacy alias kept for callers that still think in terms of "the document file".
+    file: index,
+    pages: join(dir, 'pages'),
+    evidence: join(dir, 'evidence'),
+    legacy: join(dir, 'state.json'),
+    marker: join(dir, 'migrated.json'),
+    oldDir: inWorkspace ? join(root, OLD_DATA_SUBDIR) : dir,
+    retiredDir: inWorkspace ? join(root, MIGRATED_DATA_SUBDIR) : dir,
+  }
+}
+
+/** Backup name a migrated single-file document is renamed to (never deleted). */
+const LEGACY_BACKUP = 'state.legacy.json'
+/** Placeholder a route gets when its `page.html` disappeared from disk. */
+const MISSING_PAGE_HTML = '<!doctype html><html><body></body></html>'
+/** Characters a folder name may not keep verbatim across platforms. */
+const DIR_SAFE = /[^\p{L}\p{N}._-]+/gu
+
+/** @param {string} text @returns {string} short stable hash used to avoid folder collisions. */
+function shortHash(text) {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(36).padStart(6, '0').slice(-6)
+}
+
+/**
+ * A path segment that is safe on every platform but still recognisable.
+ * Ids that need rewriting get a hash suffix so two ids can never collide.
+ * @param {string} text - route id or folder segment.
+ * @param {number} [max] - maximum kept characters.
+ * @returns {string} filesystem-safe segment.
+ */
+function safeSegment(text, max = 40) {
+  const raw = String(text)
+  const cleaned = raw.replace(DIR_SAFE, '-').replace(/^[.\-_]+|[.\-_]+$/g, '')
+  if (cleaned === '') return `r-${shortHash(raw)}`
+  if (cleaned === raw && raw.length <= max) return cleaned
+  const clipped = cleaned.slice(0, max).replace(/[.\-_]+$/g, '')
+  return `${clipped === '' ? 'r' : clipped}-${shortHash(raw)}`
+}
+
+/**
+ * Folder slug for a route path: no leading slash, non-alphanumerics collapsed to
+ * `-`, lower case, at most 40 characters; the root path becomes `home`.
+ * @param {string} [routePath] - route path such as `/checkout`.
+ * @returns {string} slug.
+ */
+function slugForPath(routePath) {
+  const raw = typeof routePath === 'string' ? routePath : ''
+  const trimmed = raw.replace(/^\/+|\/+$/g, '')
+  if (trimmed === '') return 'home'
+  const slug = trimmed
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '')
+  return slug === '' ? 'home' : slug
+}
+
+/**
+ * `pages/<slug>-<routeId>` with a deterministic collision suffix.
+ * @param {{ id: string, path?: string }} route - route metadata.
+ * @param {Set<string>} taken - lower-cased names already used in this document.
+ * @returns {string} folder name, not a path.
+ */
+function routeDirName(route, taken) {
+  const base = `${slugForPath(route.path)}-${safeSegment(route.id, 40)}`
+  let name = base
+  let counter = 2
+  while (taken.has(name.toLowerCase())) {
+    name = `${base}-${counter}`
+    counter += 1
+  }
+  taken.add(name.toLowerCase())
+  return name
+}
+
+/**
+ * Relative file locations for every route in one document. Used both when
+ * writing and when rendering the "saved to …" hint of a tool result.
+ * @param {Array<{ id: string, path?: string }>} routes - normalised routes.
+ * @returns {Map<string, { dir: string, page: string, prd: string }>} route id → relative paths.
+ */
+function routeStorage(routes) {
+  const taken = new Set()
+  const storage = new Map()
+  for (const route of routes) {
+    const dir = `pages/${routeDirName(route, taken)}`
+    storage.set(route.id, { dir, page: `${dir}/page.html`, prd: `${dir}/prd.md` })
+  }
+  return storage
+}
+
+/**
+ * Resolve a stored relative path inside the workbench folder, rejecting
+ * absolute paths and `..` segments so a hand-edited index.json cannot escape.
+ * @param {string} baseDir - workbench folder.
+ * @param {unknown} relative - forward-slash relative path from index.json.
+ * @returns {string | null} absolute path, or null when unusable.
+ */
+function resolveInside(baseDir, relative) {
+  if (typeof relative !== 'string' || relative === '' || relative.includes('\0')) return null
+  const normalized = relative.replace(/\\/g, '/')
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return null
+  const parts = normalized.split('/')
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) return null
+  const root = resolve(baseDir)
+  const absolute = resolve(root, ...parts)
+  return absolute !== root && absolute.startsWith(root + sep) ? absolute : null
 }
 
 /** The document location used when no session/workspace can be resolved. */
@@ -95,28 +223,61 @@ function workspaceRootForSession(scope, sessionId) {
   return typeof header?.cwd === 'string' && header.cwd !== '' ? header.cwd : null
 }
 
+/** Error text every fail-closed session path reports. */
+const UNRESOLVED_WORKSPACE = 'workspace not resolved for this session'
+
+/**
+ * Resolve the workspace a request belongs to without ever guessing.
+ *
+ * A request that names a session must resolve to that session's workspace; when
+ * it does not, there is no safe location to read or write and the caller answers
+ * 409. Only a request that carries no session id at all (the legacy compatible
+ * path) may read the install-wide folder, and that path is never writable.
+ *
+ * @param {{ get: (name: string) => any }} scope - Cordis scope with services.
+ * @param {string | null | undefined} sessionId - session id from query or body.
+ * @returns {{ paths: ReturnType<typeof workspacePaths> | null, sessionId: string, resolved: boolean, legacy: boolean, writable: boolean, root?: string }} where the request may act.
+ */
+function resolveRequestWorkspace(scope, sessionId) {
+  const wanted = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (wanted === '') {
+    return { paths: globalPaths(), sessionId: '', resolved: false, legacy: true, writable: false }
+  }
+  const root = workspaceRootForSession(scope, wanted)
+  if (typeof root !== 'string' || root === '') {
+    return { paths: null, sessionId: wanted, resolved: false, legacy: false, writable: false }
+  }
+  return { paths: workspacePaths(root), sessionId: wanted, resolved: true, legacy: false, writable: true, root }
+}
+
 /**
  * Resolve the per-workspace document location for a running tool call.
  * @param {{ get: (name: string) => any }} scope - Cordis scope with services.
  * @param {{ agent?: unknown, signal?: AbortSignal }} exec - tool execution context.
- * @returns {Promise<{ dir: string, file: string }>} where to read/write the document.
+ * @returns {Promise<{ root: string, dir: string, index: string, legacy: string, marker: string }>} where to read/write the document.
  */
 async function pathsForAgent(scope, exec) {
+  let root
   try {
-    const root = await scope.get('workingDirectory')?.ensure?.(exec.agent, exec.signal)
-    if (typeof root === 'string' && root !== '') return workspacePaths(root)
+    root = await scope.get('workingDirectory')?.ensure?.(exec.agent, exec.signal)
   } catch {
-    /* a missing directory service just means "use the legacy location" */
+    root = undefined
   }
-  return globalPaths()
+  if (typeof root === 'string' && root !== '') return workspacePaths(root)
+  // A tool call always belongs to a session. Falling back to the install-wide
+  // folder here would silently read (and later overwrite) another workspace's
+  // document, so an unresolvable root is a hard error instead.
+  const error = new Error(UNRESOLVED_WORKSPACE)
+  error.statusCode = 409
+  throw error
 }
-
 
 /** The empty document a fresh profile starts from. */
 function emptyDocument() {
   return {
     version: 2,
     revision: 0,
+    home: 'home',
     activeRouteId: 'home',
     activeTab: 'demo',
     routes: [
@@ -283,6 +444,10 @@ export function normaliseDocument(value) {
   return {
     version: 2,
     revision: Number.isSafeInteger(input.revision) && Number(input.revision) >= 0 ? Number(input.revision) : 0,
+    home:
+      typeof input.home === 'string' && normalizedRoutes.some((route) => route.id === input.home)
+        ? input.home
+        : normalizedRoutes[0]?.id ?? 'home',
     activeRouteId:
       typeof input.activeRouteId === 'string' && normalizedRoutes.some((route) => route.id === input.activeRouteId)
         ? input.activeRouteId
@@ -299,35 +464,210 @@ export function normaliseDocument(value) {
   }
 }
 
+/** A PRD body above this length is treated as damaged (double-escaped) data. */
+const OVERSIZED_BODY_LIMIT = 20000
+/** How much of an oversized body is shown before the warning suffix. */
+const OVERSIZED_BODY_KEEP = 2000
+
 /**
- * Copy the install-wide document into a workspace the first time that workspace
- * is opened, so existing prototypes survive the move to per-workspace storage.
- * @param {{ dir: string, file: string }} paths - target location.
- * @returns {Promise<object | null>} the migrated document, or null when there is nothing to migrate.
+ * Marker appended to a truncated body. It also identifies a body that must not
+ * be written back: the full text only exists in `prd.md` on disk.
+ * @param {number} chars - original body length.
+ * @returns {string} human readable suffix.
+ */
+function oversizedNotice(chars) {
+  return `…（本节 ${chars} 字符，疑似被重复转义；请勿直接编辑，先复制备份）`
+}
+
+/** Matches a body that was truncated for display. */
+const OVERSIZED_NOTICE_PATTERN = /…（本节 \d+ 字符，疑似被重复转义；请勿直接编辑，先复制备份）$/
+
+/**
+ * Never hand a multi-hundred-kilobyte PRD body to the renderer: truncate it,
+ * flag the section, and collect one warning per section for `/api/health`.
+ * @param {object} document - normalised document read from disk.
+ * @returns {object} the same document, possibly with truncated sections.
+ */
+function guardOversizedPrd(document) {
+  const warnings = []
+  for (const route of document.routes) {
+    for (const [index, section] of route.prd.entries()) {
+      if (typeof section.body !== 'string' || section.body.length <= OVERSIZED_BODY_LIMIT) continue
+      const chars = section.body.length
+      warnings.push({ code: 'prd-body-oversized', routeId: route.id, sectionId: section.id, index, chars })
+      section.body = `${section.body.slice(0, OVERSIZED_BODY_KEEP)}${oversizedNotice(chars)}`
+      section.oversized = true
+    }
+  }
+  document.warnings = warnings
+  return document
+}
+
+/**
+ * Atomic text write: a reader sees either the previous file or the new one.
+ * @param {string} file - absolute target path.
+ * @param {string} contents - UTF-8 text.
+ */
+let temporaryCounter = 0
+async function writeFileAtomic(file, contents) {
+  await mkdir(dirname(file), { recursive: true })
+  temporaryCounter += 1
+  const temporary = `${file}.${process.pid}.${Date.now()}.${temporaryCounter}.tmp`
+  await writeFile(temporary, contents, 'utf8')
+  try {
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+/** @param {string} message @returns {Error} a 500 error the HTTP layer forwards as `{ error }`. */
+function storageError(message) {
+  const error = new Error(message)
+  error.statusCode = 500
+  return error
+}
+
+/**
+ * Metadata written to `index.json`. It never holds route HTML or PRD prose.
+ * Evidence refs (attachment id + rectangle) are metadata rather than prose and
+ * are kept here so moving to the file tree does not drop screenshots.
+ * @param {object} document - normalised document.
+ * @returns {object} JSON payload for `index.json`.
+ */
+function indexPayload(document) {
+  const storage = routeStorage(document.routes)
+  return {
+    version: document.version ?? 2,
+    revision: document.revision ?? 0,
+    updatedAt: new Date().toISOString(),
+    home: document.home ?? document.routes[0]?.id ?? 'home',
+    activeRouteId: document.activeRouteId,
+    activeTab: document.activeTab,
+    annotations: document.annotations ?? [],
+    routes: document.routes.map((route) => {
+      const files = storage.get(route.id)
+      const prdEvidence = (route.prd ?? [])
+        .map((section, sectionIndex) => ({ section: sectionIndex, evidence: section.evidence }))
+        .filter((row) => Array.isArray(row.evidence) && row.evidence.length > 0)
+      return {
+        id: route.id,
+        name: route.name,
+        path: route.path,
+        ...(route.parentRouteId ? { parentRouteId: route.parentRouteId } : {}),
+        width: route.width,
+        height: route.height,
+        dir: files.dir,
+        files: { page: files.page, prd: files.prd },
+        ...(prdEvidence.length > 0 ? { prdEvidence } : {}),
+      }
+    }),
+  }
+}
+
+/**
+ * Write the whole document as a readable file tree: one `page.html` and one
+ * `prd.md` per route, then `index.json` last so a crash never leaves an index
+ * pointing at files that were never written.
+ * @param {object} document - normalised document (revision already decided).
+ * @param {{ dir: string, index: string }} paths - workbench folder.
+ * @returns {Promise<object>} the same document.
+ */
+async function writeDocumentTree(document, paths) {
+  const storage = routeStorage(document.routes)
+  for (const route of document.routes) {
+    const files = storage.get(route.id)
+    const page = resolveInside(paths.dir, files.page)
+    const prd = resolveInside(paths.dir, files.prd)
+    if (page === null || prd === null) throw storageError(`workbench: unsafe route folder for "${route.id}"`)
+    await writeFileAtomic(page, route.html)
+    await writeFileAtomic(prd, `${prdToMarkdown(route.prd)}\n`)
+  }
+  await writeFileAtomic(paths.index, `${JSON.stringify(indexPayload(document), null, 2)}\n`)
+  return document
+}
+
+/**
+ * Read a legacy single file without swallowing a corruption: the caller decides
+ * whether that is fatal.
+ * @param {string} file - absolute `state.json` path.
+ * @returns {Promise<unknown | undefined>} parsed value, or undefined when absent.
+ */
+async function readLegacyJson(file) {
+  let raw
+  try {
+    raw = await readFile(file, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return undefined
+    throw error
+  }
+  try {
+    return JSON.parse(raw)
+  } catch (error) {
+    throw storageError(
+      `workbench: ${file} is not valid JSON (${error instanceof Error ? error.message : String(error)}). Fix or restore the file; it was left untouched.`,
+    )
+  }
+}
+
+/**
+ * Rename a migrated `state.json` to `state.legacy.json` so it can be rolled
+ * back. A pre-existing backup gets a timestamp rather than being overwritten.
+ * @param {string} file - absolute path of the migrated single file.
+ */
+async function retireLegacyFile(file) {
+  const backup = join(dirname(file), LEGACY_BACKUP)
+  try {
+    await rename(file, backup)
+    return
+  } catch (error) {
+    if (error?.code === 'ENOENT') return
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  try {
+    await rename(file, backup.replace(/\.json$/, `.${stamp}.json`))
+  } catch {
+    /* keep the original in place rather than losing it */
+  }
+}
+
+/**
+ * Adopt a single-file document found in this workspace: write the readable
+ * tree, then retire the JSON source.
+ * @param {object} document - normalised document.
+ * @param {{ dir: string, index: string, legacy: string }} paths - workbench folder.
+ * @returns {Promise<object>} the adopted document.
+ */
+async function adoptLegacyDocument(document, paths) {
+  await writeDocumentTree(document, paths)
+  await retireLegacyFile(paths.legacy)
+  return document
+}
+
+/**
+ * Import the install-wide starter document into a workspace, read only.
+ * The source file is never renamed or edited: it predates per-workspace folders
+ * and may still serve other workspaces. `prototype/migrated.json` records that
+ * this workspace already imported it.
+ * @param {{ dir: string, index: string, marker: string }} paths - target location.
+ * @returns {Promise<object | null>} the imported document, or null when there is nothing to import.
  */
 async function migrateLegacyDocument(paths) {
   if (paths.dir === dataDir()) return null
-  // The install-wide document predates per-workspace files, so it must be handed
-  // to exactly one workspace and then never again: otherwise every new workspace
-  // would inherit a stranger's demo routes. The marker records which one won.
-  const marker = join(dataDir(), 'migrated.json')
+  if (await exists(paths.marker)) return null
+  let legacy
   try {
-    const claim = JSON.parse(await readFile(marker, 'utf8'))
-    if (claim && typeof claim.dir === 'string' && claim.dir !== paths.dir) return null
+    legacy = await readLegacyJson(statePath())
   } catch {
-    // no marker yet: this workspace may claim the legacy document
-  }
-  let raw
-  try {
-    raw = await readFile(statePath(), 'utf8')
-  } catch {
+    // An unreadable install-wide document must not block a fresh workspace.
     return null
   }
+  if (legacy === undefined) return null
   try {
-    const document = normaliseDocument(JSON.parse(raw))
-    await mkdir(paths.dir, { recursive: true })
-    await writeFile(paths.file, JSON.stringify(document, null, 2), 'utf8')
-    await writeFile(marker, JSON.stringify({ dir: paths.dir, migratedAt: new Date().toISOString() }, null, 2), 'utf8')
+    const document = normaliseDocument(legacy)
+    await writeDocumentTree(document, paths)
+    await writeFile(paths.marker, JSON.stringify({ source: statePath(), importedAt: new Date().toISOString() }, null, 2), 'utf8')
     return document
   } catch {
     return null
@@ -335,42 +675,311 @@ async function migrateLegacyDocument(paths) {
 }
 
 /**
- * Read the workbench document, tolerating a first run and a corrupt file.
- * @param {{ dir: string, file: string }} [paths] - workspace document location.
- * @returns {Promise<object>} the current document.
+ * @param {string} file - path to probe.
+ * @returns {Promise<boolean>} whether it exists.
  */
-async function readDocument(paths = globalPaths()) {
+async function exists(file) {
   try {
-    const raw = await readFile(paths.file, 'utf8')
-    return normaliseDocument(JSON.parse(raw))
+    await access(file)
+    return true
   } catch {
-    return (await migrateLegacyDocument(paths)) ?? emptyDocument()
+    return false
   }
 }
 
 /**
- * Persist the whole workbench document.
- * @param {unknown} value - untrusted document from the browser half.
- * @returns {Promise<object>} the normalised document actually written.
+ * Park the hidden `.prototype-workbench/` folder after its content moved into the
+ * visible `prototype/` folder. Renamed, never deleted; a second migration picks a
+ * timestamped name instead of clobbering the first backup.
+ * @param {{ oldDir: string, dir: string, retiredDir: string }} paths - workbench folder.
  */
+async function retireWorkspaceDir(paths) {
+  if (paths.oldDir === paths.dir || !(await exists(paths.oldDir))) return
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  for (const target of [paths.retiredDir, `${paths.retiredDir}.${stamp}`]) {
+    if (await exists(target)) continue
+    try {
+      await rename(paths.oldDir, target)
+      return
+    } catch {
+      // fall through to the timestamped target
+    }
+  }
+}
+
+/**
+ * Adopt a hidden `.prototype-workbench/` folder: either a file tree written by an
+ * earlier build of this feature, or a single `state.json`.
+ * @param {{ dir: string, oldDir: string }} paths - workbench folder.
+ * @returns {Promise<object | null>} the adopted document, or null when the folder holds neither.
+ */
+async function adoptHiddenFolder(paths) {
+  const hiddenIndex = join(paths.oldDir, 'index.json')
+  const hiddenState = join(paths.oldDir, 'state.json')
+  let document = null
+  try {
+    if (await exists(hiddenIndex)) {
+      document = await readDocumentFromIndex(JSON.parse(await readFile(hiddenIndex, 'utf8')), { ...paths, dir: paths.oldDir })
+    } else if (await exists(hiddenState)) {
+      document = normaliseDocument(JSON.parse(await readFile(hiddenState, 'utf8')))
+    }
+  } catch (error) {
+    throw storageError(
+      `workbench: cannot migrate ${paths.oldDir} (${error instanceof Error ? error.message : String(error)}). The folder was left untouched.`,
+    )
+  }
+  if (document === null) return null
+  await writeDocumentTree(document, paths)
+  await retireWorkspaceDir(paths)
+  return document
+}
+
+/**
+ * Rebuild the in-memory document (the shape the browser half already consumes)
+ * from `index.json` plus one file pair per route.
+ * @param {object} index - parsed `index.json`.
+ * @param {{ dir: string }} paths - workbench folder.
+ * @returns {Promise<object>} normalised document.
+ */
+async function readDocumentFromIndex(index, paths) {
+  const entries = Array.isArray(index?.routes)
+    ? index.routes.filter((entry) => typeof entry === 'object' && entry !== null)
+    : []
+  const taken = new Set()
+  const routes = []
+  for (const [position, entry] of entries.entries()) {
+    const id = typeof entry.id === 'string' && entry.id !== '' ? entry.id : `route-${position}`
+    const files = typeof entry.files === 'object' && entry.files !== null ? entry.files : {}
+    let page = resolveInside(paths.dir, files.page)
+    let prd = resolveInside(paths.dir, files.prd)
+    if (page === null || prd === null) {
+      const derived = `pages/${routeDirName({ id, path: entry.path }, taken)}`
+      page ??= resolveInside(paths.dir, `${derived}/page.html`)
+      prd ??= resolveInside(paths.dir, `${derived}/prd.md`)
+    }
+    let html = MISSING_PAGE_HTML
+    if (page !== null) {
+      try {
+        html = await readFile(page, 'utf8')
+      } catch {
+        /* a missing page is a placeholder, not a read failure */
+      }
+    }
+    let sections = []
+    if (prd !== null) {
+      try {
+        sections = parsePrdMarkdown(await readFile(prd, 'utf8'))
+      } catch {
+        /* a missing or hand-written prose file means "no sections yet" */
+      }
+    }
+    const evidenceByIndex = new Map()
+    if (Array.isArray(entry.prdEvidence)) {
+      for (const row of entry.prdEvidence) {
+        if (row !== null && typeof row === 'object' && Number.isInteger(row.section) && Array.isArray(row.evidence)) {
+          evidenceByIndex.set(row.section, row.evidence)
+        }
+      }
+    }
+    const sectionIds = new Set()
+    const restored = sections.map((section, sectionIndex) => {
+      let sectionId = section.id
+      while (sectionIds.has(sectionId)) sectionId = `${section.id}-${sectionIndex + 1}`
+      sectionIds.add(sectionId)
+      const evidence = evidenceByIndex.get(sectionIndex)
+      return { ...section, id: sectionId, ...(evidence === undefined ? {} : { evidence }) }
+    })
+    routes.push({
+      id,
+      name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : `页面 ${position + 1}`,
+      path: typeof entry.path === 'string' ? entry.path : `/${position}`,
+      ...(typeof entry.parentRouteId === 'string' && entry.parentRouteId !== '' ? { parentRouteId: entry.parentRouteId } : {}),
+      width: Number(entry.width),
+      height: Number(entry.height),
+      html,
+      prd: restored,
+    })
+  }
+  return normaliseDocument({
+    version: index?.version,
+    revision: index?.revision,
+    home: index?.home,
+    activeRouteId: index?.activeRouteId,
+    activeTab: index?.activeTab,
+    annotations: index?.annotations,
+    routes,
+  })
+}
+
+/**
+ * First read in a folder without `index.json`: adopt a legacy single file, or
+ * claim the install-wide document.
+ * @param {{ dir: string, index: string, legacy: string }} paths - workbench folder.
+ * @returns {Promise<object>} the current document.
+ */
+async function bootstrapDocument(paths) {
+  let legacy
+  try {
+    legacy = await readLegacyJson(paths.legacy)
+  } catch (error) {
+    // The install-wide directory may keep falling back to its single file; a
+    // broken workspace file is reported instead of being replaced by an empty
+    // document on the next write.
+    if (paths.dir === dataDir()) legacy = undefined
+    else throw error
+  }
+  if (legacy !== undefined) {
+    const document = normaliseDocument(legacy)
+    // The install-wide folder keeps its single file; a workspace adopts it in place.
+    return paths.dir === dataDir() ? document : adoptLegacyDocument(document, paths)
+  }
+  if (paths.dir === dataDir()) return emptyDocument()
+  // A hidden `.prototype-workbench/` folder from an earlier build moves into the
+  // visible `prototype/` folder, then is parked for rollback.
+  if (paths.oldDir !== paths.dir && (await exists(paths.oldDir))) {
+    const adopted = await adoptHiddenFolder(paths)
+    if (adopted !== null) return adopted
+  }
+  return (await migrateLegacyDocument(paths)) ?? emptyDocument()
+}
+
+/**
+ * Read the workbench document, tolerating a first run.
+ * A corrupt `index.json` is reported instead of being overwritten with an empty
+ * document; a missing route file only degrades that route.
+ * @param {{ dir: string, index: string, legacy: string }} [paths] - workspace document location.
+ * @returns {Promise<object>} the current document.
+ */
+/**
+ * Read `index.json` and its route files exactly as stored, without the display
+ * guard, so a caller can recover an untouched section body before writing.
+ * @param {{ dir: string, index: string }} paths - workbench folder.
+ * @returns {Promise<object | null>} the document, or null when `index.json` is absent.
+ */
+async function readStoredDocument(paths) {
+  let raw
+  try {
+    raw = await readFile(paths.index, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw storageError(`workbench: cannot read ${paths.index} (${error instanceof Error ? error.message : String(error)})`)
+  }
+  let index
+  try {
+    index = JSON.parse(raw)
+  } catch (error) {
+    throw storageError(
+      `workbench: ${paths.index} is not valid JSON (${error instanceof Error ? error.message : String(error)}). Refusing to overwrite it; fix or restore the file.`,
+    )
+  }
+  return readDocumentFromIndex(index, paths)
+}
+
+/**
+ * Marks the async context of a queued write, so a read can tell whether it is
+ * already running inside that write or needs the queue itself.
+ */
+const writeScope = new AsyncLocalStorage()
+
+/**
+ * Run a first-read migration inside the write queue, unless the current call
+ * already runs inside a queued write: nesting would deadlock, and a read that
+ * merely observes another write in progress must still queue (two migrations
+ * writing the same page.html at once fail with EPERM on Windows).
+ * @param {() => Promise<any>} operation - migration work.
+ * @returns {Promise<any>} the operation result.
+ */
+function withMigration(operation) {
+  return writeScope.getStore() === true ? operation() : serializeWrite(operation)
+}
+
+/**
+ * Read the workbench document, tolerating a first run.
+ * A corrupt `index.json` is reported instead of being overwritten with an empty
+ * document; a missing route file only degrades that route. First-read migration
+ * is serialized, and every body above the display limit is truncated with an
+ * `oversized` flag plus a document warning instead of being handed to a renderer.
+ * @param {{ dir: string, index: string, legacy: string }} [paths] - workspace document location.
+ * @returns {Promise<object>} the current document.
+ */
+async function readDocument(paths = globalPaths()) {
+  const stored = await readStoredDocument(paths)
+  if (stored !== null) return guardOversizedPrd(stored)
+  return withMigration(async () => {
+    const again = await readStoredDocument(paths)
+    if (again !== null) return guardOversizedPrd(again)
+    return guardOversizedPrd(await bootstrapDocument(paths))
+  })
+}
+
 let writeQueue = Promise.resolve()
 
-/** Serialize every persisted change and advance the revision monotonically. */
+/**
+ * Serialize every persisted change so concurrent writers cannot interleave, and
+ * advance the revision monotonically inside the queued operation.
+ * First-read migrations use the same queue (see `withMigration`), so a write that
+ * arrives while a migration runs waits for it instead of racing it.
+ * @param {() => Promise<any>} operation - the write to run.
+ * @returns {Promise<any>} the operation result.
+ */
 function serializeWrite(operation) {
-  const pending = writeQueue.then(operation, operation)
-  writeQueue = pending.then(() => undefined, () => undefined)
+  const run = () => writeScope.run(true, operation)
+  const pending = writeQueue.then(run, run)
+  writeQueue = pending.then(
+    () => undefined,
+    () => undefined,
+  )
   return pending
 }
 
+/**
+ * A section body that carries the display-truncation marker must never be
+ * written back over the real file. When the section is still on disk under the
+ * same route, index and title, restore its full text; otherwise refuse the write
+ * instead of silently replacing tens of kilobytes with the 2 kB preview.
+ * @param {object} document - normalised document about to be written.
+ * @param {{ dir: string, index: string }} paths - workbench folder.
+ */
+async function restoreOversizedBodies(document, paths) {
+  const truncated = (section) => typeof section.body === 'string' && OVERSIZED_NOTICE_PATTERN.test(section.body)
+  if (!document.routes.some((route) => route.prd.some(truncated))) return
+  const stored = await readStoredDocument(paths)
+  for (const route of document.routes) {
+    const previousRoute = stored?.routes.find((item) => item.id === route.id)
+    for (const [index, section] of route.prd.entries()) {
+      if (!truncated(section)) continue
+      const previous = previousRoute?.prd[index]
+      if (
+        previous !== undefined &&
+        previous.title === section.title &&
+        typeof previous.body === 'string' &&
+        previous.body.length > OVERSIZED_BODY_LIMIT
+      ) {
+        section.body = previous.body
+        delete section.oversized
+        continue
+      }
+      const error = new Error(
+        `prd[${index}] "${section.title}" is truncated for display and cannot be written back. Re-send the full section text, or restore prd.md by hand.`,
+      )
+      error.statusCode = 409
+      throw error
+    }
+  }
+}
+
+/**
+ * Persist the whole workbench document as a file tree.
+ * @param {unknown} value - untrusted document from the browser half.
+ * @param {number} previousRevision - revision last seen, to stay monotonic.
+ * @param {{ dir: string, index: string }} [paths] - workbench folder.
+ * @returns {Promise<object>} the normalised document actually written.
+ */
 async function persistDocument(value, previousRevision = 0, paths = globalPaths()) {
   const document = normaliseDocument(value)
   document.revision = Math.max(document.revision, previousRevision) + 1
-  const file = paths.file
-  await mkdir(dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
-  await writeFile(temporary, JSON.stringify(document, null, 2), 'utf8')
-  await rename(temporary, file)
-  return document
+  await restoreOversizedBodies(document, paths)
+  return writeDocumentTree(document, paths)
 }
 
 /** Legacy whole-document save, kept for existing clients. */
@@ -600,25 +1209,31 @@ function prdToMarkdown(sections) {
   if (!Array.isArray(sections) || sections.length === 0) return '_(no PRD sections yet)_'
   return sections
     .map((section) => {
-      const anchors = Array.isArray(section.anchors) && section.anchors.length > 0 ? `\n锚点：${section.anchors.join(', ')}` : ''
-      return `## ${section.title}\n\n${section.body}${anchors}`
+      const body = typeof section.body === 'string' ? section.body : ''
+      const anchors = Array.isArray(section.anchors) && section.anchors.length > 0 ? section.anchors.join(', ') : ''
+      // Anchors belong to the head of a clause, right under the heading. A body
+      // that already declares an anchor line keeps its own line instead of
+      // gaining a second copy.
+      const declared = /(^|\n)\s*锚点\s*[：:]/.test(body)
+      const head = anchors !== '' && !declared ? `锚点：${anchors}\n\n` : ''
+      return `## ${section.title}\n${head}${body}`
     })
     .join('\n\n')
 }
 
-/** @param {string} title - section title. @returns {string} a stable id. */
-function sectionId(title, index) {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
-  return `prd-${slug === '' ? index + 1 : slug}`
+/**
+ * Deterministic section id derived from the title, so the same `prd.md` read
+ * twice yields the same ids (canvas anchors and selections stop drifting).
+ * @param {string} title - section title.
+ * @returns {string} `prd-` plus the first six hex characters of sha1(title).
+ */
+function sectionId(title) {
+  return `prd-${createHash('sha1').update(String(title), 'utf8').digest('hex').slice(0, 6)}`
 }
 
 /**
  * Parse a Markdown PRD document into sections. Every `## Title` starts a
- * section; a trailing `锚点：a, b` line becomes `anchors`.
+ * section; an `锚点：a, b` line (normally the first line of a section) becomes `anchors`.
  * @param {string} content - markdown text.
  * @returns {Array<object>} sections accepted by `validatePrd`.
  */
@@ -630,6 +1245,7 @@ function parsePrdMarkdown(content) {
     marks.push({ start: match.index, end: match.index + match[0].length, title: match[1].trim() })
   }
   const sections = []
+  const usedIds = new Set()
   for (const [index, mark] of marks.entries()) {
     if (mark.title === '') continue
     const stop = index + 1 < marks.length ? marks[index + 1].start : text.length
@@ -644,8 +1260,16 @@ function parsePrdMarkdown(content) {
       }
       bodyLines.push(line)
     }
+    const base = sectionId(mark.title)
+    let id = base
+    let suffix = 2
+    while (usedIds.has(id)) {
+      id = `${base}-${suffix}`
+      suffix += 1
+    }
+    usedIds.add(id)
     sections.push({
-      id: sectionId(mark.title, sections.length),
+      id,
       title: mark.title.slice(0, 1000),
       body: bodyLines.join('\n').trim(),
       anchors,
@@ -810,13 +1434,16 @@ function registerTools(ctx) {
     const tools = scope.get('tools')
     const subagents = scope.get('subagents')
     if (tools === undefined || typeof tools.register !== 'function') return
-    if (subagents === undefined || typeof subagents.startActivation !== 'function') return
+    if (subagents === undefined || typeof subagents.startActivation !== 'function') {
+      ctx.logger?.info?.('prototype-workbench: subagents service unavailable; delegate_to_specialist is not registered')
+      return
+    }
 
     scope.effect(() => {
       const dispose = tools.register({
         name: 'delegate_to_specialist',
         description:
-          'Hand a scoped task about the current prototype to a specialist child agent. The brief always carries the active route viewport size, the route HTML and the PRD section index, so the specialist never has to re-read the workbench.',
+          'Start a specialist child agent for a scoped task about the current prototype. The brief carries the active route viewport size, the first 12000 characters of the route HTML and the PRD section index (id, title, anchors); the child must call get_prototype_context itself when it needs the full HTML or the PRD prose. Returns the started activation name; the answer is delivered back to the calling agent.',
         parameters: {
           specialty: {
             type: 'string',
@@ -932,16 +1559,22 @@ function registerTools(ctx) {
           schema: {
             type: 'object',
             additionalProperties: false,
-            required: ['ok', 'routeId', 'sectionCount', 'revision'],
+            required: ['ok', 'routeId', 'sectionCount', 'revision', 'prdPath'],
             properties: {
               ok: { type: 'boolean' },
               routeId: { type: 'string' },
               sectionCount: { type: 'number' },
               revision: { type: 'number' },
+              prdPath: { type: 'string', description: 'Markdown file that now stores this PRD, relative to the workbench folder.' },
             },
           },
           render: (_args, value) =>
-            [{ type: 'text', text: `PRD of route "${value.routeId}" updated: ${value.sectionCount} section(s), revision ${value.revision}. Next step: call update_prototype for the same route.` }],
+            [
+              {
+                type: 'text',
+                text: `PRD of route "${value.routeId}" updated: ${value.sectionCount} section(s), revision ${value.revision}. 已写入 ${value.prdPath}. Next step: call update_prototype for the same route.`,
+              },
+            ],
           presentationMeta: (_args, value) => ({ kind: 'update_prd', routeId: value.routeId }),
         },
         isConcurrencySafe: () => false,
@@ -953,12 +1586,20 @@ function registerTools(ctx) {
             const wanted = typeof args.route === 'string' && args.route !== '' ? args.route : document.activeRouteId
             const route = document.routes.find((item) => item.id === wanted)
             if (route === undefined) throw invalid(`route not found: ${wanted}`)
-            route.prd = Array.isArray(args.sections)
-              ? validatePrd(args.sections)
-              : parsePrdMarkdown(requireString(args.content, 'content', 200000))
+            route.prd = validatePrd(
+              Array.isArray(args.sections)
+                ? args.sections
+                : parsePrdMarkdown(requireString(args.content, 'content', 200000)),
+            )
             document.activeRouteId = route.id
             const result = await persistDocument(document, document.revision, paths)
-            return { ok: true, routeId: route.id, sectionCount: route.prd.length, revision: result.revision }
+            return {
+              ok: true,
+              routeId: route.id,
+              sectionCount: route.prd.length,
+              revision: result.revision,
+              prdPath: routeStorage(result.routes).get(route.id).prd,
+            }
           })
           return saved
         },
@@ -985,15 +1626,21 @@ function registerTools(ctx) {
           schema: {
             type: 'object',
             additionalProperties: false,
-            required: ['ok', 'routeId', 'length', 'revision'],
+            required: ['ok', 'routeId', 'length', 'revision', 'pagePath'],
             properties: {
               ok: { type: 'boolean' },
               routeId: { type: 'string' },
               length: { type: 'number' },
               revision: { type: 'number' },
+              pagePath: { type: 'string', description: 'HTML file that now stores this route canvas, relative to the workbench folder.' },
             },
           },
-          render: (_args, value) => [{ type: 'text', text: `route "${value.routeId}" HTML updated (${value.length} chars), revision ${value.revision}. PRD and canvas are now in sync.` }],
+          render: (_args, value) => [
+            {
+              type: 'text',
+              text: `route "${value.routeId}" HTML updated (${value.length} chars), revision ${value.revision}. 已写入 ${value.pagePath}. PRD and canvas are now in sync.`,
+            },
+          ],
           presentationMeta: (_args, value) => ({ kind: 'update_prototype', routeId: value.routeId }),
         },
         isConcurrencySafe: () => false,
@@ -1008,7 +1655,13 @@ function registerTools(ctx) {
             route.html = nextRouteHtml(route.html, args)
             document.activeRouteId = route.id
             const saved = await persistDocument(document, document.revision, paths)
-            return { ok: true, routeId: route.id, length: route.html.length, revision: saved.revision }
+            return {
+              ok: true,
+              routeId: route.id,
+              length: route.html.length,
+              revision: saved.revision,
+              pagePath: routeStorage(saved.routes).get(route.id).page,
+            }
           })
           return result
         },
@@ -1125,6 +1778,42 @@ function registerRoutes(ctx) {
       response.end(body)
     }
 
+        /**
+     * Same-origin gate shared by every route this plugin owns.
+     *
+     * `sec-fetch-site` is attached by the browser itself, so a cross-site form or
+     * script cannot forge it; `same-origin` and `none` (typed URL, bookmark) pass.
+     * A write additionally has to declare a JSON body: an HTML form can only send
+     * urlencoded or multipart, so requiring JSON closes the classic cross-site
+     * form POST without introducing a token, which would break the
+     * `document.baseURI` request scheme the browser half relies on.
+     * @param {import('node:http').IncomingMessage} request - inbound request.
+     * @param {import('node:http').ServerResponse} response - outbound response.
+     * @param {boolean} write - whether the handler mutates state.
+     * @returns {boolean} true when the request may proceed.
+     */
+    const guardRequest = (request, response, write) => {
+      const site = request.headers['sec-fetch-site']
+      if (typeof site === 'string' && site !== '' && site !== 'same-origin' && site !== 'none') {
+        sendJson(response, 403, { error: 'cross-site request rejected' })
+        return false
+      }
+      if (write) {
+        const type = request.headers['content-type']
+        if (typeof type !== 'string' || !/^application\/json(?:\s*;|$)/i.test(type)) {
+          sendJson(response, 415, { error: 'content-type must be application/json' })
+          return false
+        }
+      }
+      return true
+    }
+
+    /**
+     * @param {import('node:http').IncomingMessage} request - inbound request.
+     * @returns {boolean} whether the method mutates state.
+     */
+    const isWriteMethod = (request) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(request.method ?? '').toUpperCase())
+
     /**
      * Hand the shell off to the platform file manager and report whether it
      * really opened. `explorer.exe` stays resident and exits with code 1 even
@@ -1191,24 +1880,40 @@ function registerRoutes(ctx) {
      * @param {URL} url - parsed request URL (session fallback).
      */
     const handleReveal = async (request, response, url) => {
+      if (!guardRequest(request, response, true)) return
       if (request.method !== 'POST') {
         sendJson(response, 405, { error: 'method not allowed' })
         return
       }
       const raw = (await readBody(request)).trim()
       const payload = raw === '' ? {} : JSON.parse(raw)
+      const requestedTarget = payload?.target
+      // An unknown target is a client bug: report it instead of quietly revealing
+      // the state file (which used to hide mistakes behind a plausible folder).
+      if (
+        requestedTarget !== undefined &&
+        requestedTarget !== null &&
+        requestedTarget !== 'state' &&
+        requestedTarget !== 'evidence'
+      ) {
+        sendJson(response, 400, { error: 'target must be "state" or "evidence"' })
+        return
+      }
       const bodySession = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
-      const sessionId = bodySession !== '' ? bodySession : url.searchParams.get('sessionId')
-      const paths = workspacePaths(workspaceRootForSession(scope, sessionId))
-      const target = payload?.target === 'evidence' ? 'evidence' : 'state'
-      const targetPath = target === 'evidence' ? join(paths.dir, 'evidence') : paths.file
-      // The evidence folder may not exist before the first region screenshot.
-      if (target === 'evidence') await mkdir(targetPath, { recursive: true })
-      const outcome = await revealInFileManager(targetPath, target === 'evidence' ? 'directory' : 'file')
+      const target = resolveRequestWorkspace(scope, bodySession !== '' ? bodySession : url.searchParams.get('sessionId'))
+      if (target.paths === null) {
+        sendJson(response, 409, { error: UNRESOLVED_WORKSPACE })
+        return
+      }
+      const kind = requestedTarget === 'evidence' ? 'evidence' : 'state'
+      const targetPath = kind === 'evidence' ? join(target.paths.dir, 'evidence') : target.paths.index
+      // The evidence folder does not exist until the first region screenshot.
+      if (kind === 'evidence') await mkdir(targetPath, { recursive: true })
+      const outcome = await revealInFileManager(targetPath, kind === 'evidence' ? 'directory' : 'file')
       sendJson(response, 200, {
         ok: true,
         path: targetPath,
-        target,
+        target: kind,
         revealed: outcome.revealed === true,
         ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
       })
@@ -1231,6 +1936,7 @@ function registerRoutes(ctx) {
           kind: 'prefix',
           path: `${PREFIX}/vendor`,
           handler: async (request, response) => {
+            if (!guardRequest(request, response, false)) return
             const url = new URL(request.url ?? '/', 'http://localhost')
             const file = url.pathname.startsWith(`${PREFIX}/vendor/`) ? url.pathname.slice(`${PREFIX}/vendor/`.length) : ''
             const type = VENDOR.get(file)
@@ -1261,6 +1967,11 @@ function registerRoutes(ctx) {
      * prefix, so a PRD clause can reference one with plain Markdown image syntax
      * (`![…](/prototype-workbench/evidence/xxx.png?sessionId=…)`). Keeping them
      * as files matters: a PNG of a prototype region must never land in state.json.
+     *
+     * A snapshot belongs to exactly one workspace, so the owning session has to
+     * be part of the request: without a session that resolves to a writable
+     * workspace the file is not readable at all, not from the install-wide folder
+     * and not from another session's folder.
      */
     const EVIDENCE_FILE = /^[a-z0-9]{6,64}\.png$/
 
@@ -1270,17 +1981,19 @@ function registerRoutes(ctx) {
           kind: 'prefix',
           path: `${PREFIX}/evidence`,
           handler: async (request, response) => {
+            if (!guardRequest(request, response, false)) return
             const url = new URL(request.url ?? '/', 'http://localhost')
-            const name = url.pathname.startsWith(`${PREFIX}/evidence/`) ? url.pathname.slice(`${PREFIX}/evidence/`.length) : ''
-            const sessionId = url.searchParams.get('sessionId')
-            if (request.method !== 'GET' || !EVIDENCE_FILE.test(name)) {
+            const name = url.pathname.startsWith(`${PREFIX}/evidence/`)
+              ? url.pathname.slice(`${PREFIX}/evidence/`.length)
+              : ''
+            const target = resolveRequestWorkspace(scope, url.searchParams.get('sessionId'))
+            if (request.method !== 'GET' || !EVIDENCE_FILE.test(name) || target.paths === null || !target.writable) {
               response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
               response.end('not found')
               return
             }
             try {
-              const paths = workspacePaths(workspaceRootForSession(scope, sessionId))
-              const body = await readFile(join(paths.dir, 'evidence', name))
+              const body = await readFile(join(target.paths.dir, 'evidence', name))
               response.writeHead(200, {
                 'content-type': 'image/png',
                 'content-length': String(body.byteLength),
@@ -1298,10 +2011,8 @@ function registerRoutes(ctx) {
 
     /**
      * `POST /api/reveal` gets its own prefix registration because it is the one
-     * API that touches the desktop; mounting it before `/api` also means prefix
-     * dispatch resolves the more specific path first on any host. The `/api`
-     * dispatcher below routes the same path to the same handler as a fallback,
-     * so the behaviour never depends on registration order.
+     * route that shells out; the `/api` handler above still falls back to it, so
+     * either dispatch order works.
      */
     scope.effect(
       () =>
@@ -1310,19 +2021,10 @@ function registerRoutes(ctx) {
           path: `${PREFIX}/api/reveal`,
           handler: async (request, response) => {
             const url = new URL(request.url ?? '/', 'http://localhost')
-            if (url.pathname !== `${PREFIX}/api/reveal`) {
-              sendJson(response, 404, { error: 'not found' })
-              return
-            }
-            try {
-              await handleReveal(request, response, url)
-            } catch (error) {
-              const status = typeof error === 'object' && error !== null && Number.isInteger(error.statusCode) ? error.statusCode : error instanceof SyntaxError ? 400 : 500
-              sendJson(response, status, { error: error instanceof Error ? error.message : String(error) })
-            }
+            await handleReveal(request, response, url)
           },
         }),
-      'prototype-workbench: reveal in file manager',
+      'prototype-workbench: reveal route',
     )
 
     scope.effect(
@@ -1331,23 +2033,36 @@ function registerRoutes(ctx) {
           kind: 'prefix',
           path: `${PREFIX}/api`,
           handler: async (request, response) => {
+            if (!guardRequest(request, response, isWriteMethod(request))) return
             const url = new URL(request.url ?? '/', 'http://localhost')
             const path = url.pathname
-            const sessionId = url.searchParams.get('sessionId')
-            const paths = workspacePaths(workspaceRootForSession(scope, sessionId))
+            const querySession = url.searchParams.get('sessionId')
             try {
               if (path === `${PREFIX}/api/state`) {
                 if (request.method === 'GET') {
-                  sendJson(response, 200, await readDocument(paths))
+                  const target = resolveRequestWorkspace(scope, querySession)
+                  if (target.paths === null) {
+                    sendJson(response, 409, { error: UNRESOLVED_WORKSPACE })
+                    return
+                  }
+                  sendJson(response, 200, await readDocument(target.paths))
                   return
                 }
                 if (request.method === 'PUT' || request.method === 'POST') {
-                  const body = await readBody(request)
-                  const payload = JSON.parse(body)
-                  const bodyPaths = typeof payload?.sessionId === 'string'
-                    ? workspacePaths(workspaceRootForSession(scope, payload.sessionId))
-                    : paths
-                  sendJson(response, 200, await writeDocument(payload, bodyPaths))
+                  const payload = JSON.parse(await readBody(request))
+                  const target = resolveRequestWorkspace(
+                    scope,
+                    typeof payload?.sessionId === 'string' ? payload.sessionId : querySession,
+                  )
+                  if (target.paths === null) {
+                    sendJson(response, 409, { error: UNRESOLVED_WORKSPACE })
+                    return
+                  }
+                  if (!target.writable) {
+                    sendJson(response, 403, { error: 'writing requires a sessionId bound to a workspace' })
+                    return
+                  }
+                  sendJson(response, 200, await writeDocument(payload, target.paths))
                   return
                 }
                 sendJson(response, 405, { error: 'method not allowed' })
@@ -1358,19 +2073,24 @@ function registerRoutes(ctx) {
                   sendJson(response, 405, { error: 'method not allowed' })
                   return
                 }
-                const body = await readBody(request)
-                const payload = JSON.parse(body)
+                const payload = JSON.parse(await readBody(request))
                 const action = requireString(payload.action, 'action', 40)
-                const actionPaths = typeof payload.sessionId === 'string'
-                  ? workspacePaths(workspaceRootForSession(scope, payload.sessionId))
-                  : paths
-                const result = await applyAction(action, payload, ctx.get('attachments'), actionPaths)
-                sendJson(response, 200, result)
+                const target = resolveRequestWorkspace(
+                  scope,
+                  typeof payload.sessionId === 'string' ? payload.sessionId : querySession,
+                )
+                if (target.paths === null) {
+                  sendJson(response, 409, { error: UNRESOLVED_WORKSPACE })
+                  return
+                }
+                if (!target.writable) {
+                  sendJson(response, 403, { error: 'writing requires a sessionId bound to a workspace' })
+                  return
+                }
+                sendJson(response, 200, await applyAction(action, payload, ctx.get('attachments'), target.paths))
                 return
               }
               if (path === `${PREFIX}/api/reveal`) {
-                // Kept here as well so a host that dispatches `/api` before the
-                // more specific prefix still reveals instead of answering 404.
                 await handleReveal(request, response, url)
                 return
               }
@@ -1380,6 +2100,18 @@ function registerRoutes(ctx) {
                   return
                 }
                 const payload = JSON.parse(await readBody(request))
+                const target = resolveRequestWorkspace(
+                  scope,
+                  typeof payload?.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : querySession,
+                )
+                if (target.paths === null) {
+                  sendJson(response, 409, { error: UNRESOLVED_WORKSPACE })
+                  return
+                }
+                if (!target.writable) {
+                  sendJson(response, 403, { error: 'writing requires a sessionId bound to a workspace' })
+                  return
+                }
                 const dataUrl = requireString(payload?.dataUrl, 'dataUrl', 24 * 1024 * 1024)
                 const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
                 if (match === null) {
@@ -1391,7 +2123,7 @@ function registerRoutes(ctx) {
                   sendJson(response, 400, { error: 'evidence image is empty or too large (max 16MB)' })
                   return
                 }
-                const evidenceDir = join(paths.dir, 'evidence')
+                const evidenceDir = join(target.paths.dir, 'evidence')
                 await mkdir(evidenceDir, { recursive: true })
                 const name = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.png`
                 await writeFile(join(evidenceDir, name), bytes)
@@ -1399,23 +2131,62 @@ function registerRoutes(ctx) {
                   ok: true,
                   name,
                   bytes: bytes.byteLength,
-                  url: `${PREFIX}/evidence/${name}`,
+                  sessionId: target.sessionId,
+                  // The session that owns the workspace is part of the URL, so the
+                  // browser half can paste it into a PRD image and the GET above
+                  // resolves the same folder instead of 404ing.
+                  url: `${PREFIX}/evidence/${name}?sessionId=${encodeURIComponent(target.sessionId)}`,
                 })
                 return
               }
               if (path === `${PREFIX}/api/health`) {
-                sendJson(response, 200, {
+                if (request.method !== 'GET') {
+                  sendJson(response, 405, { error: 'method not allowed' })
+                  return
+                }
+                const target = resolveRequestWorkspace(scope, querySession)
+                const base = {
                   ok: true,
                   name: NAME,
-                  dataDir: paths.dir,
-                  workspaceRoot: workspaceRootForSession(scope, sessionId),
+                  dataDir: target.paths === null ? null : target.paths.dir,
+                  workspaceRoot: target.root ?? null,
+                  sessionResolved: target.resolved,
                   legacyDir: dataDir(),
-                })
+                  // Absolute paths: the browser half copies `layout.index` straight
+                  // into the reveal fallback, so a relative name would be shown as the
+                  // workspace path.
+                  layout:
+                    target.paths === null
+                      ? null
+                      : { index: target.paths.index, pages: target.paths.pages, evidence: join(target.paths.dir, 'evidence') },
+                  warnings: [],
+                  warningCount: 0,
+                }
+                if (target.paths === null) {
+                  sendJson(response, 200, { ...base, ok: false, error: UNRESOLVED_WORKSPACE })
+                  return
+                }
+                try {
+                  const document = await readDocument(target.paths)
+                  const warnings = Array.isArray(document.warnings) ? document.warnings : []
+                  sendJson(response, 200, { ...base, warnings, warningCount: warnings.length })
+                } catch (error) {
+                  sendJson(response, 200, {
+                    ...base,
+                    ok: false,
+                    error: error instanceof Error ? error.message : String(error),
+                  })
+                }
                 return
               }
               sendJson(response, 404, { error: 'not found' })
             } catch (error) {
-              const status = typeof error === 'object' && error !== null && Number.isInteger(error.statusCode) ? error.statusCode : error instanceof SyntaxError ? 400 : 500
+              const status =
+                typeof error === 'object' && error !== null && Number.isInteger(error.statusCode)
+                  ? error.statusCode
+                  : error instanceof SyntaxError
+                    ? 400
+                    : 500
               sendJson(response, status, { error: error instanceof Error ? error.message : String(error) })
             }
           },
@@ -1448,7 +2219,7 @@ Load the \`prototype-prd-authoring\` skill before authoring or reviewing PRD con
 - Use the rich-text blocks the editor round-trips: \`##\` sections, \`###\` subheads inside a section, \`-\` / \`1.\` lists, \`**bold**\`, inline \`code\`, \`> quote\` for constraints, fenced code for payloads/state machines, \`---\`, and \`![caption](/prototype-workbench/evidence/<name>.png)\` for region screenshots.
 - Never use tables (they do not survive the HTML↔Markdown round-trip), raw HTML, task lists, footnotes, or \`####\` as structure.
 - Keep sections under ~800 characters and the whole PRD under 20,000; a section body that is inexplicably huge (tens of thousands of characters, runs of backslashes) means the data was double-escaped — report it, do not render it.
-- Do not keep stable section ids when editing in place, do not reorder sections for cosmetics, and never rewrite the document periodically without a content change (each write bumps \`revision\`).
+- Section ids are derived from the section title (prd- plus the first six hex characters of sha1(title)) and stay stable across reads: keep an existing id when you edit a clause in place, and do not renumber or reorder sections for cosmetics. Never rewrite the document periodically without a content change (each write bumps revision).
 
 ### What a route PRD must cover
 
@@ -1497,6 +2268,9 @@ export function apply(ctx) {
 export const internals = {
   DATA_SUBDIR,
   workspacePaths,
+  routeStorage,
+  readDocument,
+  writeDocumentTree,
   prdToMarkdown,
   parsePrdMarkdown,
   replaceElementInner,

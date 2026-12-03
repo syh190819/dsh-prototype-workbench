@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>首页 Demo</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+         background:#f6f7f9; color:#12161c; }
+  #hero { padding:72px 64px 56px; background:linear-gradient(180deg,#fff 0%,#f0f4ff 100%);
+          border-bottom:1px solid #e3e7ee; }
+  h1 { margin:0 0 12px; font-size:40px; letter-spacing:-.02em; }
+  p.sub { margin:0 0 28px; font-size:16px; color:#5a6472; max-width:52ch; line-height:1.6; }
+  .primary:focus-visible { outline:3px solid #F37321; outline-offset:2px; }
+  #pwHomeToast { position:fixed; left:50%; bottom:28px; transform:translateX(-50%) translateY(12px); background:#040821; color:#fff; padding:10px 18px; border-radius:10px; font-size:14px; opacity:0; pointer-events:none; transition:opacity .2s ease, transform .2s ease; z-index:9; }
+  #pwHomeToast.on { opacity:1; transform:translateX(-50%) translateY(0); }
+  button.primary { appearance:none; border:0; border-radius:10px; padding:12px 22px; font-size:15px;
+                   background:#2b5cff; color:#fff; cursor:pointer; font-weight:600; }
+  #grid { display:grid; grid-template-columns:repeat(3,1fr); gap:20px; padding:40px 64px; }
+  .card { background:#fff; border:1px solid #e6eaf1; border-radius:14px; padding:22px; min-height:120px; }
+  .card h3 { margin:0 0 8px; font-size:16px; }
+  .card p { margin:0; font-size:14px; color:#5a6472; line-height:1.55; }
+</style></head>
+<body>
+  <section id="hero">
+    <h1>首页 Demo</h1>
+    <p class="sub">在左侧选择路由，在画布上拖拽与缩放；右侧 PRD 会随画布选择自动定位。</p>
+    <button class="primary" type="button">开始体验</button>
+  </section>
+  <section id="grid">
+    <div class="card"><h3>路由尺寸独立</h3><p>每条路由绑定自己的宽高，切换时画布自动重排。</p></div>
+    <div class="card"><h3>画布对象</h3><p>原型是画布上的可拖拽、可缩放对象，不是铺满的 iframe。</p></div>
+    <div class="card"><h3>双向联动</h3><p>点选画布元素，右栏 PRD 定位到对应段落并允许标注。</p></div>
+  </section>
+  <div id="pwHomeToast" role="status" aria-live="polite">这是插件演示页，业务原型请从「原型导览」进入</div>
+  <script>(function(){var b=document.querySelector("button.primary"),t=document.getElementById("pwHomeToast");if(b&&t){b.addEventListener("click",function(){t.classList.add("on");setTimeout(function(){t.classList.remove("on")},2400)})}})();</script>
+</body></html>
