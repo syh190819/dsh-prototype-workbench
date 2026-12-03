@@ -1,0 +1,120 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>原型导览 · SyncPlantXAI</title><style>
+:root{
+  --orange:#F37321; --ink:#040821; --black:#000; --white:#fff;
+  --gray:#5C6170; --gray-2:#8E8E93; --gray-d:#A6A9AE; --gray-3:#7C7F85;
+  --s0:#F4F5F7; --s1:#FFFFFF; --line:rgba(4,8,33,.08);
+  --spring:cubic-bezier(.32,.72,0,1); --pop:cubic-bezier(.34,1.56,.64,1);
+  --glass:rgba(255,255,255,.78); --sh:0 8px 30px rgba(4,8,33,.08),0 1px 2px rgba(4,8,33,.05);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:375px;height:812px;margin:0;overflow:hidden}
+body{font-family:"MiSans","PingFang SC","Microsoft YaHei",-apple-system,sans-serif;color:var(--ink);background:var(--s0)}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
+svg{display:block}
+.ico{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.phone{position:relative;width:375px;height:812px;overflow:hidden;background:var(--s0)}
+.scr{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none}
+.scr::-webkit-scrollbar{display:none}
+.glass{background:var(--glass);border:1px solid rgba(255,255,255,.9);box-shadow:var(--sh);backdrop-filter:blur(20px) saturate(150%);border-radius:22px}
+
+/* status bar */
+.statusbar{position:absolute;z-index:60;top:0;left:0;right:0;height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;font-size:13px;font-weight:700;letter-spacing:.2px;pointer-events:none;color:var(--ink)}
+.statusbar.light{color:#fff}
+.statusbar .sb-r{display:flex;align-items:center;gap:6px}
+.sb-bars{display:flex;align-items:flex-end;gap:2px;height:11px}
+.sb-bars i{width:3px;background:currentColor;border-radius:1px;display:block}
+.sb-bars i:nth-child(1){height:4px}.sb-bars i:nth-child(2){height:6px}.sb-bars i:nth-child(3){height:8px}.sb-bars i:nth-child(4){height:11px}
+.sb-wifi{width:14px;height:11px}
+.sb-bat{width:22px;height:11px;border:1.5px solid currentColor;border-radius:3px;position:relative;padding:1.5px}
+.sb-bat::after{content:"";position:absolute;right:-3.5px;top:3px;width:2px;height:5px;background:currentColor;border-radius:0 1px 1px 0}
+.sb-bat i{display:block;height:100%;width:72%;background:currentColor;border-radius:1px}
+
+/* page head */
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;padding:56px 18px 16px}
+.h-eyebrow{font-size:10px;letter-spacing:2.4px;color:var(--gray);font-weight:700;margin-bottom:5px}
+.h-title{font-size:26px;font-weight:800;letter-spacing:-.7px;line-height:1.15;margin:0}
+.h-title span{color:var(--orange)}
+.h-sub{font-size:11px;color:var(--gray);margin-top:5px}
+.icon-btn{width:36px;height:36px;border-radius:13px;background:var(--glass);border:1px solid rgba(255,255,255,.85);backdrop-filter:blur(14px);display:grid;place-items:center;color:var(--ink);box-shadow:0 3px 12px rgba(4,8,33,.05);position:relative}
+.icon-btn .ico{width:18px;height:18px}
+.icon-btn i{position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 2px #fff}
+
+/* iOS tab bar: 68pt fixed row, liquid glass, home-indicator safe area */
+.tabbar{position:absolute;z-index:40;left:0;right:0;bottom:0;height:83px;background:rgba(250,250,252,.72);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);border-top:1px solid rgba(255,255,255,.85);box-shadow:0 -1px 20px rgba(4,8,33,.06)}
+.tabs{height:68px;display:flex}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:10px;font-weight:600;color:var(--gray-2);transition:color .25s var(--spring)}
+.tab .ico{width:24px;height:24px;stroke-width:1.7}
+.tab.on{color:var(--orange)}
+.tab.on .ico{stroke-width:2.1}
+.tab span{letter-spacing:.2px}
+.home-indicator{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);width:134px;height:5px;border-radius:5px;background:rgba(4,8,33,.32)}
+/* independent AI button, floating above the tab bar */
+.ai-fab{position:absolute;z-index:41;right:18px;bottom:91px;width:56px;height:56px;border-radius:19px;background:var(--orange);color:#fff;display:grid;place-items:center;box-shadow:0 10px 24px rgba(243,115,33,.38),0 2px 6px rgba(243,115,33,.3);transition:transform .35s var(--pop),box-shadow .3s}
+.ai-fab .ico{width:26px;height:26px;stroke-width:1.9}
+.ai-fab:active{transform:scale(.92)}
+.fab-badge{position:absolute;top:-4px;right:-4px;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--ink);color:#fff;font-size:9px;font-weight:700;display:grid;place-items:center;border:2px solid var(--s0)}
+
+/* toast */
+.toast{position:absolute;z-index:80;left:50%;bottom:110px;transform:translate(-50%,14px);padding:10px 16px;border-radius:13px;background:rgba(4,8,33,.9);color:#fff;font-size:11.5px;backdrop-filter:blur(12px);opacity:0;pointer-events:none;transition:.3s var(--spring);white-space:nowrap;max-width:320px;text-align:center}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}}
+
+.idx{padding:56px 18px 96px}
+.idx .brand-lock{display:flex;align-items:center;gap:11px;margin-bottom:6px}
+.idx .logo{width:42px;height:42px;border-radius:13px;background:var(--ink);display:grid;place-items:center}
+.idx .logo svg{width:28px;height:28px}
+.idx .ename{font-size:19px;font-weight:800;letter-spacing:-.4px}.idx .ename em{font-style:normal;color:var(--orange)}
+.idx .cname{font-size:10px;letter-spacing:4px;color:var(--gray);margin-top:3px}
+.idx h1{font-size:27px;font-weight:800;letter-spacing:-.7px;margin:26px 0 6px}
+.idx .lead{font-size:12px;color:var(--gray);line-height:1.7;margin:0 0 22px}
+.idx .tag{display:inline-block;font-size:10px;color:var(--orange);background:rgba(243,115,33,.1);padding:4px 10px;border-radius:9px;margin-bottom:14px;font-weight:700;letter-spacing:.5px}
+.card{display:flex;align-items:center;gap:14px;width:100%;padding:15px;margin-bottom:11px;border-radius:20px;background:var(--glass);border:1px solid rgba(255,255,255,.92);box-shadow:var(--sh);backdrop-filter:blur(18px);text-align:left;transition:transform .3s var(--pop)}
+.card:active{transform:scale(.98)}
+.card .ci{width:46px;height:46px;border-radius:15px;background:rgba(243,115,33,.11);color:var(--orange);display:grid;place-items:center;flex:none}
+.card .ci .ico{width:23px;height:23px}
+.card .ct{flex:1;min-width:0}.card .ct b{font-size:14px;font-weight:750;display:block}
+.card .ct span{font-size:10.5px;color:var(--gray);display:block;margin-top:3px;line-height:1.5}
+.card .arrow{color:var(--gray-3);font-size:20px}
+.idx .foot{font-size:10px;color:var(--gray-3);text-align:center;margin-top:18px;line-height:1.7}
+</style></head><body><div class="phone">
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z"/><path d="M18.5 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z"/><path d="M11.5 13.5L20 4"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+<symbol id="i-tool" viewBox="0 0 24 24"><path d="M4 20l5-5M14 4a5 5 0 00-6 6L4 14l6 6 4-4a5 5 0 006-6l-4 4-2-2 4-4z"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10 21h4"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+<symbol id="i-plan" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4M8 14h3M8 17h7"/></symbol>
+<symbol id="i-order" viewBox="0 0 24 24"><path d="M6 3h12l2 4-2 4H6L4 7l2-4z"/><path d="M6 11v9h12v-9M9 15h6"/></symbol>
+<symbol id="i-report" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v3h16v-3"/></symbol>
+<symbol id="i-quality" viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5-3.4 9-8 11-4.6-2-8-6-8-11V5l8-3z"/><path d="M9 12l2 2 4-4"/></symbol>
+<symbol id="i-device" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 7h8M8 11h8M8 15h4"/><circle cx="16.5" cy="16.5" r="1"/></symbol>
+<symbol id="i-material" viewBox="0 0 24 24"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5M3 17l9 5 9-5"/></symbol>
+<symbol id="i-process" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M19.1 4.9l-2.8 2.8M7.7 16.3l-2.8 2.8"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3z"/><path d="M12 9v5M12 17.5h.01"/></symbol>
+<symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l2 2M14 9l2 2"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 115 1c0 1.5-2.5 2-2.5 4M12 17.5h.01"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+<symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 00-2 2v12a2 2 0 002 2h5"/><path d="M14 8l4 4-4 4M18 12H9"/></symbol>
+<symbol id="i-id" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><circle cx="8.5" cy="10" r="2"/><path d="M5.5 15.5c.6-1.3 1.7-2 3-2s2.4.7 3 2M14 9h4M14 13h4"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 018 0v3"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+<symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 6.2A10 10 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.6M6.2 8.2A16 16 0 002 12s3.6 6 10 6a9.7 9.7 0 003.6-.7"/><path d="M9.9 9.9a3 3 0 004.2 4.2"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 109-9 9 9 0 00-7.5 4"/><path d="M3 4v5h5M12 7v5l3 2"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></symbol>
+<symbol id="i-setting" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></symbol>
+<symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+<symbol id="i-logo" viewBox="0 0 32 32"><path d="M6 17h9" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><path d="M15 17l7-7" stroke="#F37321" stroke-width="2.8" stroke-linecap="round"/><path d="M15 17l7 7" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><circle cx="6" cy="17" r="2" fill="#fff"/></symbol>
+</svg><div class="statusbar"><span>9:41</span><span class="sb-r"><span class="sb-bars"><i></i><i></i><i></i><i></i></span><svg class="sb-wifi" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1 4.2a10 10 0 0114 0M3.6 7a6.3 6.3 0 018.8 0M6.2 9.7a2.5 2.5 0 013.6 0"/></svg><span class="sb-bat"><i></i></span></span></div><div class="scr idx"><div class="brand-lock"><div class="logo"><svg viewBox="0 0 32 32" fill="none"><use href="#i-logo"/></svg></div><div><div class="ename">SyncPlant<em>XAI</em></div><div class="cname">深刻启智</div></div></div><h1>移动端原型<br><span style="color:var(--orange)">路由导览</span></h1><p class="lead">五个独立路由，底部标签栏遵循 iOS 规范（68pt 固定高度、Liquid Glass），AI 聊天作为独立全屏路由。点击卡片进入对应页面。</p><span class="tag">5 个独立路由 · 可切换</span><button class="card" data-go="login"><span class="ci"><svg class="ico"><use href="#i-lock"/></svg></span><span class="ct"><b>登录页</b><span>工号 + 密码校验，演示账号 10086 / 123456</span></span><span class="arrow">›</span></button><button class="card" data-go="dashboard"><span class="ci"><svg class="ico"><use href="#i-chart"/></svg></span><span class="ct"><b>可视化大屏</b><span>工厂建模图占位 + 排产/工艺/设备/库存玻璃卡</span></span><span class="arrow">›</span></button><button class="card" data-go="production"><span class="ci"><svg class="ico"><use href="#i-tool"/></svg></span><span class="ct"><b>生产管理</b><span>两行四列功能图标 + 四类通知 Tab 切换</span></span><span class="arrow">›</span></button><button class="card" data-go="profile"><span class="ci"><svg class="ico"><use href="#i-user"/></svg></span><span class="ct"><b>个人中心</b><span>个人信息 / AI 算力统计 / 修改密码 / 退出</span></span><span class="arrow">›</span></button><button class="card" data-go="chat"><span class="ci"><svg class="ico"><use href="#i-spark"/></svg></span><span class="ct"><b>AI 聊天</b><span>独立全屏会话，右上菜单 + 预置问答</span></span><span class="arrow">›</span></button><div class="foot">在页面内点击底部标签或悬浮 AI 按钮可切换路由<br>也可使用画布左上角路由树直接跳转</div></div><div class="toast" id="toast"></div></div><script>(function(){
+var $=function(s,r){return (r||document).querySelector(s)};
+var $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
+var toastEl=document.getElementById("toast"),tt=null;
+function toast(m){toastEl.textContent=m;toastEl.classList.add("on");clearTimeout(tt);tt=setTimeout(function(){toastEl.classList.remove("on")},1900)}
+function go(slug){try{if(window.parent!==window){parent.postMessage({__pw:1,type:"navigate",slug:slug},"*");return}}catch(e){}location.href="factory-"+slug+".html"}
+$$("[data-go]").forEach(function(b){b.addEventListener("click",function(){go(b.getAttribute("data-go"))})});
+$$("[data-toast]").forEach(function(b){b.addEventListener("click",function(){toast(b.getAttribute("data-toast"))})});
+})();</script></body></html>

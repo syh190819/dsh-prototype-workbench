@@ -1032,6 +1032,12 @@ window.__ModuleLoader__.load({
               if (typeof waiter === 'function') waiter(data)
               return
             }
+            if (data.type === 'navigate') {
+              if (typeof data.slug === 'string' && data.slug.length <= 200 && typeof props.onNavigate === 'function') {
+                props.onNavigate(data.slug)
+              }
+              return
+            }
             if (data.type !== 'picked' && data.type !== 'hover') return
             if (data.type === 'hover') {
               var hoverBox = data.box
@@ -2229,6 +2235,10 @@ window.__ModuleLoader__.load({
                 onSendToModel: sendSelectionToModel,
                 onSendRegion: sendRegionToModel,
                 onSelectRoute: function (id) { mutate(function (draft) { draft.activeRouteId = id }) },
+                onNavigate: function (slug) {
+                  var target = state.routes.find(function (item) { return item.id === slug })
+                  if (target) mutate(function (draft) { draft.activeRouteId = slug })
+                },
                 onAddRoute: function (parentId) {
                   var id = 'route-' + Date.now().toString(36)
                   var parent = parentId ? state.routes.find(function (item) { return item.id === parentId }) : null
