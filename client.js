@@ -736,9 +736,6 @@ window.__ModuleLoader__.load({
       '.pw-root{position:relative;z-index:1;display:flex;flex-direction:column;height:100%;max-height:100%;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#12161c);font-size:13px}' +
       '.pw-head{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-title{font-weight:600;font-size:13px;letter-spacing:.01em}' +
-      '.pw-tabs{display:flex;gap:2px;margin-left:6px}' +
-      '.pw-tab{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#5a6472);padding:5px 11px;border-radius:7px;cursor:pointer;font-size:12.5px;font-family:inherit}' +
-      '.pw-tab[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#f2f5fa);color:var(--dsw-alias-label-primary,#12161c);font-weight:600}' +
       '.pw-spacer{flex:1}' +
       '.pw-badge{font-size:11.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums}' +
       '.pw-body{display:flex;align-items:stretch;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden}' +
@@ -820,6 +817,9 @@ window.__ModuleLoader__.load({
       '.pw-route:hover{background:var(--dsw-alias-bg-layer-2,#f5f7fb)}' +
       '.pw-route[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#eef2ff);border-color:var(--dsw-alias-brand-primary,#c7d4ff)}' +
       '.pw-routename{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}' +
+      '.pw-routepath{display:flex;align-items:baseline;gap:6px;min-width:0}' +
+      '.pw-routepath-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}' +
+      '.pw-routepath-meta{flex:0 0 auto;font-variant-numeric:tabular-nums;opacity:.72}' +
       '.pw-routepath{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3);margin-top:1px}' +
       '.pw-iconbtn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0}' +
       '.pw-svgicon{display:block;flex:0 0 auto}' +
@@ -976,6 +976,9 @@ window.__ModuleLoader__.load({
         }
         return total
       }
+      var routeNoteCount = function (route) {
+        return Array.isArray(route.annotations) ? route.annotations.length : 0
+      }
       var addChild = function (parentId) { props.onAdd(parentId || null) }
       var requestChild = function (route, depth) {
         if (depth >= 10) { warn('页面路由最多嵌套 10 层，无法再新建子页面'); return }
@@ -1060,7 +1063,12 @@ window.__ModuleLoader__.load({
               },
             }, svgIcon('trash')),
           ),
-          h('div', { className: 'pw-routepath', style: { paddingLeft: (depth * 15 + 31) + 'px' } }, route.path),
+          h('div', { className: 'pw-routepath', style: { paddingLeft: (depth * 15 + 31) + 'px' } },
+            h('span', { className: 'pw-routepath-path' }, route.path),
+            h('span', { className: 'pw-routepath-meta' }, route.width + '×' + route.height),
+            h('span', { className: 'pw-routepath-meta' }, route.prd.length + ' 节'),
+            routeNoteCount(route) > 0 ? h('span', { className: 'pw-routepath-meta' }, routeNoteCount(route) + ' 注') : null,
+          ),
           hasChildren && isExpanded ? h('div', { role: 'group' }, children.map(function (child) { return renderNode(child, depth + 1) })) : null,
         )
       }
@@ -2569,65 +2577,6 @@ window.__ModuleLoader__.load({
     }
 
     /** UI List tab: every route at a glance. */    /** UI List tab: every route at a glance. */
-    function RouteList(props) {
-      var state = props.state
-      return h(
-        'div',
-        { className: 'pw-list pw-scroll' },
-        h(
-          'table',
-          { className: 'pw-table' },
-          h(
-            'thead',
-            null,
-            h(
-              'tr',
-              null,
-              h('th', null, '页面'),
-              h('th', null, '路径'),
-              h('th', null, '视口'),
-              h('th', null, 'PRD 章节'),
-              h('th', null, '标注'),
-              h('th', null, '操作'),
-            ),
-          ),
-          h(
-            'tbody',
-            null,
-            state.routes.map(function (route) {
-              var notes = state.annotations.filter(function (note) {
-                return note.routeId === route.id
-              }).length
-              return h(
-                'tr',
-                { key: route.id },
-                h('td', null, route.name),
-                h('td', { style: { fontFamily: 'ui-monospace,monospace', fontSize: 11.5 } }, route.path),
-                h('td', null, route.width + ' × ' + route.height),
-                h('td', null, String(route.prd.length)),
-                h('td', null, String(notes)),
-                h(
-                  'td',
-                  null,
-                  h(
-                    'button',
-                    {
-                      className: 'pw-btn',
-                      onClick: function () {
-                        props.onSelect(route.id)
-                        props.onTab('demo')
-                      },
-                    },
-                    '打开',
-                  ),
-                ),
-              )
-            }),
-          ),
-        ),
-      )
-    }
-
     /** The split canvas/PRD workbench page. */
     /**
      * The Conversation shell absolutely positions two `.widthHandle` strips
@@ -2848,30 +2797,6 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'pw-head' },
           h('span', { className: 'pw-title' }, '原型工作台'),
-          h(
-            'div',
-            { className: 'pw-tabs' },
-            [
-              ['demo', 'Demo'],
-              ['review', '评审原型'],
-              ['list', 'UI List'],
-            ].map(function (pair) {
-              return h(
-                'button',
-                {
-                  key: pair[0],
-                  className: 'pw-tab',
-                  'data-on': state.activeTab === pair[0] ? '1' : undefined,
-                  onClick: function () {
-                    mutate(function (draft) {
-                      draft.activeTab = pair[0]
-                    })
-                  },
-                },
-                pair[1],
-              )
-            }),
-          ),
           h('span', { className: 'pw-spacer' }),
           h('button', { className: 'pw-btn', title: '返回原生聊天视图', onClick: function () { if (typeof props.openView === 'function') props.openView('chat', '') } }, '原生对话'),
           h('span', { className: 'pw-save-status', role: 'status', 'aria-live': 'polite', 'data-error': snapshot.error ? '1' : undefined }, snapshot.error ? '保存失败' : snapshot.saving ? '保存中…' : snapshot.saveTimerPending || snapshot.dirty ? '未保存' : snapshot.notice || '已保存'),
@@ -2886,21 +2811,7 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
-        state.activeTab === 'list'
-          ? h(RouteList, {
-              state: state,
-              onSelect: function (id) {
-                mutate(function (draft) {
-                  draft.activeRouteId = id
-                })
-              },
-              onTab: function (tab) {
-                mutate(function (draft) {
-                  draft.activeTab = tab
-                })
-              },
-            })
-          : h(
+        h(
               'div',
               { className: 'pw-body', ref: bodyRef, 'data-dragging': splitDragging ? '1' : undefined },
               h('div', { className: 'pw-work', style: { width: 'calc(' + splitPercent + '% - 4px)' } },

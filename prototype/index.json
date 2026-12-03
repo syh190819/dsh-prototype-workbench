@@ -1,10 +1,10 @@
 {
   "version": 2,
-  "revision": 237,
-  "updatedAt": "2026-12-03T09:24:39.879Z",
+  "revision": 271,
+  "updatedAt": "2026-12-03T09:46:05.045Z",
   "home": "factory-index",
-  "activeRouteId": "login",
-  "activeTab": "demo",
+  "activeRouteId": "dashboard",
+  "activeTab": "review",
   "annotations": [],
   "routes": [
     {
