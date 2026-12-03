@@ -9,6 +9,15 @@
 - 用户明确提出设计请求后，AI 可调用 `prototype_apply` 写路由/HTML/PRD；Host 工具目前不能主动切换 Client View。AI 应告知用户手动从 View 菜单打开工作台。
 - 要实现点击按钮或 AI 工具后自动打开，需要 DSH 提供公开的会话级 View 导航服务/事件，并确认 Host→当前会话 Client 的寻址语义。
 
+## AI 活动条
+
+注册在宿主的 `conversation.composer.dock`（list / session 作用域，切换 View 依然挂着），显示在草稿框正上方，用来回答「现在到底在干什么」：
+
+- 数据只用 session 作用域标准 prop：`props.useChat((state) => state.legacy)`，读 `legacy.runningCalls` 与 `legacy.partial.blocks`。不碰宿主私有 store，也不用 `ctx.sessions.binding(...).eventSource` 自己攒事件。
+- 语义复刻宿主 `processActivity()`：有运行中的工具调用 → 「正在使用 <工具名> · <参数摘要>」（参数 JSON 压成一行、截 160 字，并显示「用时」）；否则取最后一个 running assistant step 的 reasoning 里**最后一段非空段落**（按空行切分、去掉 `**`、截 160 字）→「正在分析请求 · …」。
+- 空闲时整条不渲染（返回 `null`），不会留下一条空壳占位。
+- 样式：11px 转圈（`@keyframes pw-act-spin`）+ 渐变色文字微光（`pw-act-shimmer`）+ 右端等宽数字计时，与宿主那两行的视觉语言一致；宿主原生组件本身在 `conversation.chat.flow`（ChatView 私有子树），插件不可复用，只能复刻。
+
 ## 结构
 
 - **悬浮路由树**：画布左上角的可折叠树形导航，不占分栏宽度；路由可嵌套最多 10 层，可在根或指定父路由下新建。

@@ -306,6 +306,16 @@ export function normaliseDocument(value) {
  */
 async function migrateLegacyDocument(paths) {
   if (paths.dir === dataDir()) return null
+  // The install-wide document predates per-workspace files, so it must be handed
+  // to exactly one workspace and then never again: otherwise every new workspace
+  // would inherit a stranger's demo routes. The marker records which one won.
+  const marker = join(dataDir(), 'migrated.json')
+  try {
+    const claim = JSON.parse(await readFile(marker, 'utf8'))
+    if (claim && typeof claim.dir === 'string' && claim.dir !== paths.dir) return null
+  } catch {
+    // no marker yet: this workspace may claim the legacy document
+  }
   let raw
   try {
     raw = await readFile(statePath(), 'utf8')
@@ -316,6 +326,7 @@ async function migrateLegacyDocument(paths) {
     const document = normaliseDocument(JSON.parse(raw))
     await mkdir(paths.dir, { recursive: true })
     await writeFile(paths.file, JSON.stringify(document, null, 2), 'utf8')
+    await writeFile(marker, JSON.stringify({ dir: paths.dir, migratedAt: new Date().toISOString() }, null, 2), 'utf8')
     return document
   } catch {
     return null

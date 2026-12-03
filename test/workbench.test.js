@@ -192,6 +192,10 @@ describe('host tool registration', () => {
     apply(ctx)
     const signal = new AbortController().signal
     const exec = { agent: { id: 'agent-1' }, signal }
+    // A legacy install-wide document may be migrated into this fresh workspace,
+    // so the absolute revision depends on the host: assert the delta instead.
+    let before = 0
+    try { before = JSON.parse(await readFile(documentPath(root), 'utf8')).revision } catch { before = 0 }
 
     const prd = await captured.tools.get('update_prd').execute({ content: '## 按钮状态\n\n主按钮默认蓝色，hover 加深。\n锚点：button.primary' }, exec)
     assert.equal(prd.ok, true)
@@ -212,7 +216,7 @@ describe('host tool registration', () => {
     assert.equal(route.prd[0].title, '按钮状态')
     assert.deepEqual(route.prd[0].anchors, ['button.primary'])
     assert.equal(route.html.includes('id="cta"'), true)
-    assert.equal(stored.revision, 2)
+    assert.equal(stored.revision, before + 2)
   })
 
   it('migrates the install-wide document into a fresh workspace once', async () => {
