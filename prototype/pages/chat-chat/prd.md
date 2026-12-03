@@ -1,4 +1,9 @@
+## 原型截图
+
+![AI 聊天 首屏](/prototype-workbench/evidence/pagechat7ecde3.png)
+
 ## AI 聊天独立路由的结构
+锚点：#chatBack, .chat-head, #chatMenuBtn, .chat-body
 
 **触发**：从底部标签栏 AI 按钮或导览页进入 `chat` 路由时。
 
@@ -7,9 +12,9 @@
 **边界**：本页为独立路由，切换时替换整个画布而不是覆盖层。
 
 **验收**：进入后画布只显示聊天页；聊天头三项要素与消息区、输入区齐全。
-锚点：#chatBack, .chat-head, #chatMenuBtn, .chat-body
 
 ## 功能菜单的展开与收起
+锚点：#chMenu, #chatMenuBtn
 
 **触发**：点击右上功能菜单按钮，或点击菜单外部区域。
 
@@ -18,9 +23,9 @@
 **边界**：菜单操作为原型占位，不真正清除或删除数据。
 
 **验收**：菜单四项可见；外点收起；四项各出现对应 Toast。
-锚点：#chMenu, #chatMenuBtn
 
 ## 消息发送与预置回复
+锚点：#chatInput, #sendBtn, .qsuggest, #chatBody
 
 **触发**：点击发送按钮、输入框回车，或点击快捷提问。
 
@@ -29,9 +34,9 @@
 **边界**：回复内容为原型示例，不接真实后端；不持久化会话。
 
 **验收**：空输入、普通提问、三个快捷提问各走一遍，气泡顺序、打字动画、回复文案与滚动行为符合描述。
-锚点：#chatInput, #sendBtn, .qsuggest, #chatBody
 
 ## 返回与输入区视觉基线
+锚点：#chatBack, .composer, #plusBtn
 
 **触发**：点击返回按钮，或输入区渲染时。
 
@@ -40,4 +45,3 @@
 **边界**：加号为占位按钮，不展开真实工具面板。
 
 **验收**：返回键切回可视化大屏；输入区三要素与加号 Toast 符合描述。
-锚点：#chatBack, .composer, #plusBtn
