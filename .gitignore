@@ -27,3 +27,6 @@ state.json
 
 # NOTE: .deepseek-harness/ is intentionally NOT ignored — the daily work log
 # and MEMORY.md are the conversation record that travels with this repo.
+
+# workbench rollback copies
+.prototype-workbench.migrated/*.tmp
