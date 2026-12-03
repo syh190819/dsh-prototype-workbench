@@ -18,6 +18,11 @@ curl -s http://127.0.0.1:<web-port>/prototype-workbench/api/health
 
 装完 **Host 半边立即生效，客户端半边必须重载窗口（Ctrl+R）**，否则你改的 `client.js` 不会执行。
 
+## 分支约定
+
+- `dev` 是插件**发布分支**：只含插件代码、文档和 `templates/` 文档模板，**不含示例原型/需求文档数据**（`prototype/`、`factory-*.html`、`.build-routes.cjs`、`.inject-routes.cjs` 等已移除并由 `.gitignore` 排除）。后续插件更新都提交到 `dev`。
+- `main` 保留完整开发示例数据，不作为发布源。安装插件时用 `dev` 分支的工作区。
+
 ## 结构
 
 - `index.js` — Host 半边：`webServer` 前缀路由读写 `<workspaceRoot>/prototype/`（`index.json` 元数据 + `pages/<slug>-<id>/{page.html,prd.md}` + `evidence/`，解析不到工作区时 fail-closed）；另有 `/vendor/*` 静态资源与 `/evidence/*` 区域截图读写（`POST /api/evidence` 落盘、`GET /evidence/<name>.png?sessionId=` 读回）、`POST /api/reveal` 在文件管理器中定位、`POST /api/paths` 返回某页的绝对路径（顶栏「复制路径」用它）；注册 `update_prd`、`update_prototype`、`get_prototype_context`、`prototype_apply`、`delegate_to_specialist` 五个工具，并用 `systemPrompt.section({ order: 8500 })` 注入「PRD 是唯一事实源」策略。

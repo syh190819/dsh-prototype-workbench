@@ -30,3 +30,7 @@ state.json
 
 # workbench rollback copies
 .prototype-workbench.migrated/*.tmp
+
+# publishing branch (dev): prototype/ is per-workspace runtime data, regenerated
+# on first open. Never ship sample prototypes/PRDs with the plugin itself.
+/prototype/

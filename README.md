@@ -16,6 +16,10 @@ DeepSeek Harness（DSH）的**会话内原型工作台**：在原生对话的 Vi
 | Host 工具 | `prototype_apply` 写路由 HTML/尺寸/PRD；`delegate_to_specialist` 把当前路由上下文打包交给子 Agent |
 | Host 操作/API | `prototype_apply` 与 Client 共用校验和写入路径；修订号用于检测旧数据覆盖 |
 
+## 发布分支（dev）
+
+`dev` 分支是本插件的**发布分支**：只含插件代码、文档和文档模板 `templates/`，**不含任何示例原型或需求文档数据**（`prototype/`、`factory-*.html`、`.build-routes.cjs`、`.inject-routes.cjs` 等均已移除，并由 `.gitignore` 排除）。插件被打开时会在当前工作区自动创建空的 `prototype/` 目录，由用户和 AI 按需生成页面与 PRD。后续插件更新都提交到 `dev`。`main` 分支保留完整开发示例数据。
+
 ## 安装
 
 DSH 里用 `plugin_manager` 以**绝对目录**安装（会把本仓库软链进 profile，无需构建、无需发布 npm）：
