@@ -742,7 +742,7 @@ window.__ModuleLoader__.load({
       '.pw-spacer{flex:1}' +
       '.pw-badge{font-size:11.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums}' +
       '.pw-body{display:flex;align-items:stretch;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden}' +
-      '.pw-work{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;flex:0 0 auto}' +
+      '.pw-work{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;overflow:hidden;flex:0 0 auto}' +
       '.pw-work>.pw-col{flex:1 1 auto;min-height:0}' +
       '.pw-divider{position:relative;z-index:2;flex:0 0 8px;cursor:col-resize;touch-action:none;background:transparent;outline:none}' +
       '.pw-divider:after{content:"";position:absolute;left:3px;top:0;bottom:0;width:2px;background:var(--dsw-alias-border-l2,#e6eaf1)}' +
@@ -756,7 +756,7 @@ window.__ModuleLoader__.load({
       '.pw-route-node[data-on="1"]{background:#eef3fb}' +
       '.pw-route-node-name{flex:1;min-width:0;border:0;background:transparent;color:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;cursor:pointer}' +
       '.pw-route-tree-toggle{position:absolute;z-index:10;left:10px;top:10px}' +
-      '.pw-prdpane{box-sizing:border-box;min-width:0;min-height:0;border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-prdpane{box-sizing:border-box;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-routebar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-region{position:absolute;z-index:5;border:1px solid #2b5cff;background:rgba(43,92,255,.16);pointer-events:none}' +
       '.pw-surface{position:absolute;z-index:3;background:transparent;cursor:crosshair}' +
@@ -837,7 +837,7 @@ window.__ModuleLoader__.load({
       '.pw-btn:hover{background:var(--dsw-alias-bg-layer-2,#f3f6fb)}' +
       '.pw-btn[data-primary="1"]{background:var(--dsw-alias-brand-primary,#2b5cff);border-color:transparent;color:#fff;font-weight:600}' +
       '.pw-btn:disabled{opacity:.45;cursor:default}' +
-      '.pw-canvas{position:relative;flex:1 1 auto;min-height:200px;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}' +
+      '.pw-canvas{position:relative;flex:1 1 auto;min-height:120px;overflow:hidden;overscroll-behavior:contain;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}' +
       '.pw-canvas[data-mode="region"]{cursor:crosshair}' +
       '.pw-canvas[data-mode="pick"]{cursor:cell}' +
       '.pw-canvas[data-mode="off"]{cursor:default}' +
@@ -1668,12 +1668,20 @@ window.__ModuleLoader__.load({
           var onKey = function (keyEvent) {
             if (keyEvent.key === 'Escape' && mode !== 'off') setView({ mode: 'off', region: null, hover: null })
           }
+          // Wheel anywhere in the left column zooms; the route tree keeps its own scroll.
+          var wheelHost = el.parentElement !== null ? el.parentElement : el
+          var onHostWheel = function (event) {
+            if (event.target !== null && typeof event.target.closest === 'function' && event.target.closest('.pw-route-tree') !== null) return
+            onWheel(event)
+          }
           el.addEventListener('pointerdown', onDown, true)
           el.addEventListener('wheel', onWheel, { passive: false })
+          wheelHost.addEventListener('wheel', onHostWheel, { passive: false })
           window.addEventListener('keydown', onKey)
           return function () {
             el.removeEventListener('pointerdown', onDown, true)
             el.removeEventListener('wheel', onWheel)
+            wheelHost.removeEventListener('wheel', onHostWheel)
             window.removeEventListener('keydown', onKey)
           }
         },
@@ -2795,6 +2803,43 @@ window.__ModuleLoader__.load({
           syncRuleText()
         inputActions.setDraft(text)
       }
+
+      useEffect(
+        function () {
+          var rootEl = rootRef.current
+          if (rootEl === null) return
+          var scroller = null
+          var node = rootEl.parentElement
+          while (node !== null && node !== document.body && node !== document.documentElement) {
+            var computed = window.getComputedStyle(node)
+            if ((computed.overflowY === 'auto' || computed.overflowY === 'scroll') && node.clientHeight > 0) {
+              scroller = node
+              break
+            }
+            node = node.parentElement
+          }
+          var fit = function () {
+            if (scroller === null) return
+            var rootBox = rootEl.getBoundingClientRect()
+            var hostBox = scroller.getBoundingClientRect()
+            var used = rootBox.top - hostBox.top + scroller.scrollTop
+            var available = Math.max(320, Math.round(scroller.clientHeight - used))
+            rootEl.style.height = available + 'px'
+            rootEl.style.maxHeight = available + 'px'
+          }
+          fit()
+          var observer = typeof ResizeObserver === 'function' ? new ResizeObserver(function () { fit() }) : null
+          if (observer !== null && scroller !== null) observer.observe(scroller)
+          window.addEventListener('resize', fit)
+          return function () {
+            window.removeEventListener('resize', fit)
+            if (observer !== null) observer.disconnect()
+            rootEl.style.height = ''
+            rootEl.style.maxHeight = ''
+          }
+        },
+        [],
+      )
 
       return h(
         'div',

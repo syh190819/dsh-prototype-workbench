@@ -316,6 +316,24 @@ test('P2-19: anchor tokens split on the document separators', () => {
   assert.ok(tokenSource.includes('/^[ \\t]*锚点[：:][ \\t]*(.+)$/'))
 })
 
+test('workbench clamps itself to one screen instead of scrolling globally', () => {
+  assert.ok(SOURCE.includes("computed.overflowY === 'auto' || computed.overflowY === 'scroll'"))
+  assert.ok(SOURCE.includes("rootEl.style.height = available + 'px'"))
+  assert.ok(SOURCE.includes("rootEl.style.maxHeight = available + 'px'"))
+  assert.ok(SOURCE.includes('.pw-work{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;overflow:hidden'))
+  assert.ok(SOURCE.includes('.pw-prdpane{box-sizing:border-box;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden'))
+  // Right pane scrolls, left pane zooms: the canvas keeps its own scroller behaviour.
+  assert.ok(SOURCE.includes('.pw-richeditor .ql-container.ql-snow{border:0;flex:1 1 auto;min-height:0;overflow:auto'))
+  assert.ok(SOURCE.includes('overscroll-behavior:contain'))
+})
+
+test('the wheel zooms from anywhere in the left column', () => {
+  assert.ok(SOURCE.includes('var wheelHost = el.parentElement !== null ? el.parentElement : el'))
+  assert.ok(SOURCE.includes("wheelHost.addEventListener('wheel', onHostWheel, { passive: false })"))
+  assert.ok(SOURCE.includes("wheelHost.removeEventListener('wheel', onHostWheel)"))
+  assert.ok(SOURCE.includes("event.target.closest('.pw-route-tree') !== null"))
+})
+
 test('reveal fallback points at the readable index.json, not the legacy state.json', () => {
   assert.ok(SOURCE.includes("trimmed + separator + 'index.json'"))
   assert.ok(!SOURCE.includes("trimmed + separator + 'state.json'"))
