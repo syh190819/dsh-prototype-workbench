@@ -38,6 +38,72 @@ window.__ModuleLoader__.load({
       return url.href
     }
 
+    /**
+     * Compose `<dataDir>/state.json` without knowing the host platform: the
+     * health endpoint answers with a native path, so follow its separator.
+     * @param {string} dataDir - absolute directory reported by `/api/health`.
+     * @returns {string | null} the document path, or null when unusable.
+     */
+    function statePathFromDataDir(dataDir) {
+      if (typeof dataDir !== 'string' || dataDir === '') return null
+      var trimmed = dataDir.replace(/[\\/]+$/, '')
+      if (trimmed === '') return null
+      var separator = trimmed.indexOf('\\') >= 0 ? '\\' : '/'
+      return trimmed + separator + 'state.json'
+    }
+
+    /**
+     * Ask the Host where this workspace's document lives. Used when the reveal
+     * route is missing (Host half not restarted yet) or the network failed.
+     * @returns {Promise<string | null>} absolute path, or null.
+     */
+    function fetchStatePath() {
+      return fetch(apiUrl('health'), { cache: 'no-store' })
+        .then(function (response) {
+          if (!response.ok) throw new Error('health ' + response.status)
+          return response.json()
+        })
+        .then(function (health) {
+          return statePathFromDataDir(health === null || health === undefined ? null : health.dataDir)
+        })
+        .catch(function () {
+          return null
+        })
+    }
+
+    /**
+     * Copy a path, preferring the async clipboard API and falling back to the
+     * legacy textarea trick. Resolves false when both are unavailable, which
+     * the caller turns into selectable text rather than a silent no-op.
+     * @param {string} text - the path to copy.
+     * @returns {Promise<boolean>} whether the clipboard now holds the text.
+     */
+    function copyPathText(text) {
+      var legacyCopy = function () {
+        var area = document.createElement('textarea')
+        area.value = text
+        area.setAttribute('readonly', '')
+        area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
+        document.body.appendChild(area)
+        var copied = false
+        try {
+          area.select()
+          copied = document.execCommand('copy') === true
+        } catch (error) {
+          copied = false
+        }
+        document.body.removeChild(area)
+        return copied
+      }
+      if (navigator.clipboard !== undefined && navigator.clipboard !== null && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(text).then(
+          function () { return true },
+          function () { return legacyCopy() },
+        )
+      }
+      return Promise.resolve(legacyCopy())
+    }
+
     /** The browser blocklists these; keep the canvas honest about failures. */
     var bridgeInjected = new WeakSet()
 
@@ -693,6 +759,13 @@ window.__ModuleLoader__.load({
       '.pw-route[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#eef2ff);border-color:var(--dsw-alias-brand-primary,#c7d4ff)}' +
       '.pw-routename{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}' +
       '.pw-routepath{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3);margin-top:1px}' +
+      '.pw-iconbtn{padding:1px 5px;line-height:1.2}' +
+      '.pw-routetree-note{padding:6px 9px;font-size:11px;line-height:1.5;color:#8a5a00;background:#fff8e6;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-route-confirm{padding:9px;font-size:11.5px;line-height:1.55;background:var(--dsw-alias-bg-layer-2,#f7f9fc);border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-route-confirm-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}' +
+      '.pw-danger{color:#fff;background:#d92d20;border-color:#d92d20}' +
+      '.pw-danger:hover{background:#b42318}' +
+      '.pw-route-del:hover{color:#d92d20}' +
       '.pw-size{display:flex;align-items:center;gap:4px;margin-top:5px}' +
       '.pw-num{width:56px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);background:var(--dsw-alias-bg-layer-1,#fff);color:inherit;border-radius:6px;padding:2px 5px;font-size:11.5px;font-family:inherit;font-variant-numeric:tabular-nums}' +
       '.pw-x{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
@@ -716,6 +789,10 @@ window.__ModuleLoader__.load({
       '.pw-frame{border:0;display:block;background:#fff}' +
       '.pw-handle{position:absolute;z-index:8;width:14px;height:14px;border-radius:4px;background:#2b5cff;border:2px solid #fff;cursor:nwse-resize}' +
       '.pw-tools{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto;background:var(--dsw-alias-bg-layer-1,#fff)}' +
+      '.pw-revealwrap{position:relative;display:inline-flex;align-items:center;flex:0 0 auto}' +
+      '.pw-pathhint{position:absolute;left:0;top:calc(100% + 5px);z-index:14;max-width:min(520px,64vw);padding:4px 8px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:7px;background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 4px 14px rgba(15,23,42,.14);color:var(--dsw-alias-label-secondary,#8b95a3);font:11px/1.5 ui-monospace,Menlo,Consolas,monospace;font-weight:400;letter-spacing:0;text-transform:none;white-space:normal;word-break:break-all;user-select:text;-webkit-user-select:text;opacity:1;transition:opacity .4s ease}' +
+      '.pw-pathhint[data-align="right"]{left:auto;right:0}' +
+      '.pw-pathhint[data-fading="1"]{opacity:0}' +
       '.pw-prd{padding:8px 10px}' +
       '.pw-sec{border:1px solid var(--dsw-alias-border-l2,#e6eaf1);border-radius:9px;padding:9px 10px;margin-bottom:8px;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-sec[data-focus="1"]{border-color:#2b5cff;box-shadow:0 0 0 2px rgba(43,92,255,.14)}' +
@@ -785,9 +862,12 @@ window.__ModuleLoader__.load({
 
     /** Collapsible route tree floating over the canvas top-left corner. */
     function RouteTree(props) {
-      var openPair = useState(false)
-      var isOpen = openPair[0]
-      var setOpen = openPair[1]
+      var localOpenPair = useState(false)
+      var isOpen = typeof props.open === 'boolean' ? props.open : localOpenPair[0]
+      var setOpen = function (value) {
+        if (typeof props.onOpenChange === 'function') props.onOpenChange(value)
+        else localOpenPair[1](value)
+      }
       var expandedPair = useState({})
       var expanded = expandedPair[0]
       var setExpanded = expandedPair[1]
@@ -801,7 +881,36 @@ window.__ModuleLoader__.load({
       var routeById = new Map(state.routes.map(function (route) { return [route.id, route] }))
       var active = routeById.get(state.activeRouteId)
       var roots = byParent.get('') || []
+      var noticePair = useState('')
+      var notice = noticePair[0]
+      var setNotice = noticePair[1]
+      var confirmPair = useState(null)
+      var pendingDelete = confirmPair[0]
+      var setPendingDelete = confirmPair[1]
+      var noticeTimer = useRef(null)
+      var warn = function (text) {
+        setNotice(text)
+        if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
+        noticeTimer.current = setTimeout(function () { setNotice('') }, 2600)
+      }
+      useEffect(function () {
+        return function () { if (noticeTimer.current !== null) clearTimeout(noticeTimer.current) }
+      }, [])
+      var countDescendants = function (routeId) {
+        var total = 0
+        var queue = (byParent.get(routeId) || []).slice()
+        while (queue.length > 0) {
+          var current = queue.shift()
+          total += 1
+          ;(byParent.get(current.id) || []).forEach(function (child) { queue.push(child) })
+        }
+        return total
+      }
       var addChild = function (parentId) { props.onAdd(parentId || null) }
+      var requestChild = function (route, depth) {
+        if (depth >= 10) { warn('页面路由最多嵌套 10 层，无法再新建子页面'); return }
+        addChild(route.id)
+      }
       if (!isOpen) {
         return h('button', {
           className: 'pw-btn pw-route-tree-toggle',
@@ -832,7 +941,7 @@ window.__ModuleLoader__.load({
             if (!isExpanded) { var expand = Object.assign({}, expanded); expand[route.id] = true; setExpanded(expand) }
             else setTimeout(function () { var child = currentItem.querySelector('[role="group"] [role="treeitem"]'); if (child) child.focus() }, 0)
           } else if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) { event.preventDefault(); props.onSelect(route.id); setOpen(false) }
-          else if (event.key === '+' || event.key === '=') { event.preventDefault(); addChild(route.id) }
+          else if (event.key === '+' || event.key === '=') { event.preventDefault(); requestChild(route, depth) }
         } },
           h('div', { className: 'pw-route-node', 'data-on': route.id === state.activeRouteId ? '1' : undefined, style: { paddingLeft: (4 + Math.max(0, depth - 1) * 15) + 'px' } },
             h('button', {
@@ -845,13 +954,21 @@ window.__ModuleLoader__.load({
               onKeyDown: function (event) { event.preventDefault(); event.stopPropagation(); if (event.key === 'ArrowRight' && !isExpanded) { var next = Object.assign({}, expanded); next[route.id] = true; setExpanded(next) } if (event.key === 'ArrowLeft' && isExpanded) { var next = Object.assign({}, expanded); next[route.id] = false; setExpanded(next) } },
             }, isExpanded ? '▾' : '▸'),
             h('button', { className: 'pw-route-node-name', tabIndex: -1, title: route.path, onClick: function () { props.onSelect(route.id); setOpen(false) } }, route.name),
-            h('span', { className: 'pw-badge' }, depth + '/10'),
             h('button', {
-              className: 'pw-btn',
-              disabled: depth >= 10,
-              title: depth >= 10 ? '最多嵌套 10 层' : '在此路由下新建子路由',
-              onClick: function () { addChild(route.id) },
-            }, '+'),
+              className: 'pw-btn pw-iconbtn',
+              title: depth >= 10 ? '已达最大层级（10 层）' : '在此页面下新建子页面',
+              'aria-label': '新建子页面：' + route.name,
+              onClick: function () { requestChild(route, depth) },
+            }, '＋'),
+            h('button', {
+              className: 'pw-btn pw-iconbtn pw-route-del',
+              title: '删除此页面' + (countDescendants(route.id) > 0 ? '（含其子页面）' : ''),
+              'aria-label': '删除页面：' + route.name,
+              onClick: function (event) {
+                event.stopPropagation()
+                setPendingDelete({ id: route.id, name: route.name, children: countDescendants(route.id) })
+              },
+            }, '🗑'),
           ),
           h('div', { className: 'pw-routepath', style: { paddingLeft: (depth * 15 + 31) + 'px' } }, route.path),
           hasChildren && isExpanded ? h('div', { role: 'group' }, children.map(function (child) { return renderNode(child, depth + 1) })) : null,
@@ -861,9 +978,19 @@ window.__ModuleLoader__.load({
         h('div', { className: 'pw-routetree-head', role: 'presentation' },
           h('strong', null, '页面路由'),
           h('span', { className: 'pw-spacer' }),
-          h('button', { className: 'pw-btn', tabIndex: -1, onClick: function () { addChild(null) }, title: '新建根路由' }, '+ 根路由'),
-          h('button', { className: 'pw-btn', tabIndex: -1, 'aria-expanded': 'true', onClick: function () { setOpen(false) }, title: '收起页面路由树' }, '收起 ×'),
+          h('button', { className: 'pw-btn pw-iconbtn', tabIndex: -1, onClick: function () { addChild(null) }, title: '新建根页面', 'aria-label': '新建根页面' }, '＋'),
+          h('button', { className: 'pw-btn pw-iconbtn', tabIndex: -1, 'aria-expanded': 'true', onClick: function () { setOpen(false) }, title: '收起页面路由（也可点画布空白处）', 'aria-label': '收起页面路由树' }, '✕'),
         ),
+        notice ? h('div', { className: 'pw-routetree-note', role: 'status' }, notice) : null,
+        pendingDelete
+          ? h('div', { className: 'pw-route-confirm', role: 'alertdialog', 'aria-label': '确认删除页面' },
+              h('div', null, '删除「' + pendingDelete.name + '」' + (pendingDelete.children > 0 ? '及其 ' + pendingDelete.children + ' 个子页面' : '') + '？该页面的 PRD 会一起被移除，且不可撤销。'),
+              h('div', { className: 'pw-route-confirm-actions' },
+                h('button', { className: 'pw-btn pw-danger', onClick: function () { var target = pendingDelete; setPendingDelete(null); props.onDelete(target.id) } }, '删除'),
+                h('button', { className: 'pw-btn', onClick: function () { setPendingDelete(null) } }, '取消'),
+              ),
+            )
+          : null,
         h('div', { className: 'pw-routetree-list', role: 'group' }, roots.length ? roots.map(function (root) { return renderNode(root, 1) }) : h('div', { className: 'pw-empty' }, '暂无根路由')),
       )
     }
@@ -872,11 +999,138 @@ window.__ModuleLoader__.load({
      * Canvas: a pannable stage holding the prototype as a positioned object.
      * The frame keeps the route viewport size; only the object is scaled.
      */
+    /**
+     * "Where did this file go?" control for the workbench document. It asks the
+     * Host to reveal the file, and when the Host predates that route (404) or
+     * cannot open a file manager, it copies the path instead so the user can
+     * paste it into Explorer/Finder. The hint is a small transient line, never
+     * an alert, because the path itself is the payload the user needs.
+     */
+    function RevealPathButton(props) {
+      var hintPair = useState(null)
+      var hint = hintPair[0]
+      var setHint = hintPair[1]
+      var fadePair = useState(false)
+      var fading = fadePair[0]
+      var setFading = fadePair[1]
+      var busyPair = useState(false)
+      var busy = busyPair[0]
+      var setBusy = busyPair[1]
+      var hideTimer = useRef(null)
+      var fadeTimer = useRef(null)
+
+      var clearTimers = function () {
+        if (hideTimer.current !== null) {
+          clearTimeout(hideTimer.current)
+          hideTimer.current = null
+        }
+        if (fadeTimer.current !== null) {
+          clearTimeout(fadeTimer.current)
+          fadeTimer.current = null
+        }
+      }
+
+      useEffect(function () { return clearTimers }, [])
+
+      /** Show one hint line and let it fade out after three seconds. */
+      var showHint = function (text) {
+        clearTimers()
+        setFading(false)
+        setHint(text)
+        fadeTimer.current = setTimeout(function () { setFading(true) }, 2600)
+        hideTimer.current = setTimeout(function () {
+          hideTimer.current = null
+          setHint(null)
+          setFading(false)
+        }, 3000)
+      }
+
+      /** Copy the resolved path; without one, say so instead of copying "". */
+      var copyPath = function (path, reason) {
+        var resolved = path !== null ? Promise.resolve(path) : fetchStatePath()
+        return resolved.then(function (target) {
+          if (target === null || target === '') {
+            showHint('暂未取到路径' + (typeof reason === 'string' && reason !== '' ? '（' + reason + '）' : ''))
+            return
+          }
+          return copyPathText(target).then(function (copied) {
+            showHint(copied ? '已复制路径：' + target : '复制失败，请手动选择路径：' + target)
+          })
+        })
+      }
+
+      var reveal = function () {
+        if (busy === true) return
+        setBusy(true)
+        var body = { target: props.target === 'evidence' ? 'evidence' : 'state' }
+        if (currentSessionId !== null && currentSessionId !== '') body.sessionId = currentSessionId
+        fetch(apiUrl('reveal'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+          .then(function (response) {
+            if (!response.ok) throw new Error('reveal ' + response.status)
+            return response.json()
+          })
+          .then(function (result) {
+            var payload = result === null || result === undefined ? {} : result
+            var path = typeof payload.path === 'string' && payload.path !== '' ? payload.path : null
+            if (payload.revealed === true && path !== null) {
+              showHint('已打开：' + path)
+              return undefined
+            }
+            return copyPath(path, typeof payload.reason === 'string' ? payload.reason : '')
+          })
+          .catch(function () {
+            // 404 means the Host half predates this button; a network failure
+            // behaves the same, and health still knows where the file lives.
+            return copyPath(null, '')
+          })
+          .then(
+            function () { setBusy(false) },
+            function () { setBusy(false) },
+          )
+      }
+
+      return h(
+        'span',
+        { className: 'pw-revealwrap' },
+        h(
+          'button',
+          {
+            className: 'pw-btn',
+            type: 'button',
+            'data-pw-reveal': props.target === 'evidence' ? 'evidence' : 'state',
+            title: typeof props.title === 'string' && props.title !== '' ? props.title : '在文件管理器中显示该工作区的 state.json',
+            disabled: busy,
+            onClick: reveal,
+          },
+          typeof props.label === 'string' && props.label !== '' ? props.label : '📁 位置',
+        ),
+        hint === null
+          ? null
+          : h(
+              'span',
+              {
+                className: 'pw-pathhint',
+                'data-align': props.align === 'right' ? 'right' : 'left',
+                'data-fading': fading ? '1' : undefined,
+                role: 'status',
+                'aria-live': 'polite',
+              },
+              hint,
+            ),
+      )
+    }
+
     function Canvas(props) {
       var state = props.state
       var route = props.route
       var frameRef = useRef(null)
       var dragRef = useRef(null)
+      var treeOpenRef = useRef(false)
+      treeOpenRef.current = Boolean(props.treeOpen)
       var canvasRef = useRef(null)
       var marqueeRef = useRef(null)
       var dragPair = useState(false)
@@ -1257,6 +1511,10 @@ window.__ModuleLoader__.load({
             }
             if (event.target !== el) return
             event.stopPropagation()
+            if (treeOpenRef.current) {
+              if (typeof props.onTreeOpenChange === 'function') props.onTreeOpenChange(false)
+              return
+            }
             beginDrag(event, 'pan')
           }
           var onWheel = function (event) {
@@ -1360,6 +1618,11 @@ window.__ModuleLoader__.load({
             },
             '适配视图',
           ),
+          h(RevealPathButton, {
+            target: 'state',
+            label: '📁 位置',
+            title: '在文件管理器中显示该工作区的 state.json —— 路由 HTML 与 PRD 都保存在这个文件里',
+          }),
           h('span', { className: 'pw-spacer' }),
           h('span', { className: 'pw-badge', title: '当前路由视口尺寸' }, route.width + ' × ' + route.height),
         ),
@@ -1371,7 +1634,14 @@ window.__ModuleLoader__.load({
             'data-mode': mode,
             'data-dragging': dragging ? '1' : undefined,
           },
-          h(RouteTree, { state: state, onSelect: props.onSelectRoute, onAdd: props.onAddRoute }),
+          h(RouteTree, {
+              state: state,
+              onSelect: props.onSelectRoute,
+              onAdd: props.onAddRoute,
+              onDelete: props.onDeleteRoute,
+              open: props.treeOpen,
+              onOpenChange: props.onTreeOpenChange,
+            }),
           h(
             'div',
             {
@@ -2001,6 +2271,12 @@ window.__ModuleLoader__.load({
           ),
           h('button', { className: 'pw-btn', onClick: addSection, title: '在文末追加一条 ## 章节' }, '+ 章节'),
           h('button', { className: 'pw-btn', onClick: function () { commit(markdown) }, title: '立刻保存（编辑内容也会自动保存）' }, '保存'),
+          h(RevealPathButton, {
+            target: 'state',
+            label: '📁 位置',
+            align: 'right',
+            title: '在文件管理器中显示该工作区的 state.json —— PRD 正文就存在这个文件里',
+          }),
         ),
         error !== '' ? h('div', { className: 'pw-mdhint pw-mdhint-error', role: 'alert' }, error) : null,
         regionBar,
@@ -2144,6 +2420,9 @@ window.__ModuleLoader__.load({
       var splitPercent = splitPair[0]
       var setSplitPercent = splitPair[1]
       var bodyRef = useRef(null)
+      var treeOpenPair = useState(true)
+      var treeOpen = treeOpenPair[0]
+      var setTreeOpen = treeOpenPair[1]
       var rootRef = useRef(null)
       var splitDragPair = useState(false)
       var splitDragging = splitDragPair[0]
@@ -2369,7 +2648,34 @@ window.__ModuleLoader__.load({
                 onPick: onPick,
                 onSendToModel: sendSelectionToModel,
                 onSendRegion: sendRegionToModel,
+                treeOpen: treeOpen,
+                onTreeOpenChange: setTreeOpen,
                 onSelectRoute: function (id) { mutate(function (draft) { draft.activeRouteId = id }) },
+                onDeleteRoute: function (routeId) {
+                  var doomed = new Set([routeId])
+                  var grew = true
+                  while (grew) {
+                    grew = false
+                    state.routes.forEach(function (item) {
+                      if (item.parentRouteId && doomed.has(item.parentRouteId) && !doomed.has(item.id)) {
+                        doomed.add(item.id)
+                        grew = true
+                      }
+                    })
+                  }
+                  mutate(function (draft) {
+                    draft.routes = draft.routes.filter(function (item) { return !doomed.has(item.id) })
+                    if (Array.isArray(draft.annotations)) {
+                      draft.annotations = draft.annotations.filter(function (annotation) {
+                        return !annotation || !doomed.has(annotation.routeId)
+                      })
+                    }
+                    if (doomed.has(draft.activeRouteId)) {
+                      draft.activeRouteId = draft.routes.length > 0 ? draft.routes[0].id : null
+                    }
+                  })
+                  setView({ selection: null, hover: null, region: null, focusedPrdId: null })
+                },
                 onNavigate: function (slug) {
                   var target = state.routes.find(function (item) { return item.id === slug })
                   if (target) mutate(function (draft) { draft.activeRouteId = slug })

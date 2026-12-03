@@ -13,6 +13,7 @@
  * it needs from the context, so a profile that lays packages out differently
  * still loads it.
  */
+import { execFile } from 'node:child_process'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1125,6 +1126,95 @@ function registerRoutes(ctx) {
     }
 
     /**
+     * Hand the shell off to the platform file manager and report whether it
+     * really opened. `explorer.exe` stays resident and exits with code 1 even
+     * when the window opened, so only spawn-level failures count as "not
+     * revealed"; a short probe window bounds the wait either way.
+     */
+    const REVEAL_PROBE_MS = 800
+
+    /**
+     * @param {string} targetPath - file to select or directory to open.
+     * @param {'file' | 'directory'} kind - how the platform should surface it.
+     * @returns {Promise<{ revealed: boolean, reason?: string }>} launch outcome.
+     */
+    const revealInFileManager = (targetPath, kind) =>
+      new Promise((resolve) => {
+        let settled = false
+        let timer = null
+        const finish = (result) => {
+          if (settled) return
+          settled = true
+          if (timer !== null) clearTimeout(timer)
+          resolve(result)
+        }
+        timer = setTimeout(() => finish({ revealed: true }), REVEAL_PROBE_MS)
+        const onExit = (error) => {
+          const code = error === null || error === undefined ? null : error.code
+          if (code === 'ENOENT') {
+            finish({ revealed: false, reason: 'file manager command not found on this host' })
+            return
+          }
+          if (code === 'EACCES' || code === 'EPERM') {
+            finish({ revealed: false, reason: 'the file manager was blocked by host policy' })
+            return
+          }
+          // A non-zero exit (explorer.exe always exits 1) is not a failure of
+          // the launch itself; the probe timer settles the request as opened.
+        }
+        let child
+        try {
+          if (process.platform === 'win32') {
+            child = execFile('explorer.exe', kind === 'directory' ? [targetPath] : ['/select,' + targetPath], { windowsHide: true }, onExit)
+          } else if (process.platform === 'darwin') {
+            child = execFile('open', kind === 'directory' ? [targetPath] : ['-R', targetPath], { windowsHide: true }, onExit)
+          } else {
+            // No portable "select this file" verb on Linux: open its folder.
+            child = execFile('xdg-open', [kind === 'directory' ? targetPath : dirname(targetPath)], { windowsHide: true }, onExit)
+          }
+        } catch (error) {
+          finish({ revealed: false, reason: error instanceof Error ? error.message : String(error) })
+          return
+        }
+        // Never keep the request (or the host process) alive on the child.
+        child.on?.('error', onExit)
+        child.unref?.()
+      })
+
+    /**
+     * `POST /api/reveal` — resolve the workspace document (or its evidence
+     * folder) and hand it to the file manager. `ok` means the path resolved;
+     * `revealed` means the window really opened, and the browser half turns a
+     * `false` into "copy the path instead".
+     * @param {import('node:http').IncomingMessage} request - inbound request.
+     * @param {import('node:http').ServerResponse} response - outbound response.
+     * @param {URL} url - parsed request URL (session fallback).
+     */
+    const handleReveal = async (request, response, url) => {
+      if (request.method !== 'POST') {
+        sendJson(response, 405, { error: 'method not allowed' })
+        return
+      }
+      const raw = (await readBody(request)).trim()
+      const payload = raw === '' ? {} : JSON.parse(raw)
+      const bodySession = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
+      const sessionId = bodySession !== '' ? bodySession : url.searchParams.get('sessionId')
+      const paths = workspacePaths(workspaceRootForSession(scope, sessionId))
+      const target = payload?.target === 'evidence' ? 'evidence' : 'state'
+      const targetPath = target === 'evidence' ? join(paths.dir, 'evidence') : paths.file
+      // The evidence folder may not exist before the first region screenshot.
+      if (target === 'evidence') await mkdir(targetPath, { recursive: true })
+      const outcome = await revealInFileManager(targetPath, target === 'evidence' ? 'directory' : 'file')
+      sendJson(response, 200, {
+        ok: true,
+        path: targetPath,
+        target,
+        revealed: outcome.revealed === true,
+        ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+      })
+    }
+
+    /**
      * Bundled third-party assets (Quill editor, Turndown serializer). Served from
      * this plugin's own prefix so the browser half can run a real rich-text
      * editor with no build step and no network access.
@@ -1206,6 +1296,35 @@ function registerRoutes(ctx) {
       'prototype-workbench: region snapshots',
     )
 
+    /**
+     * `POST /api/reveal` gets its own prefix registration because it is the one
+     * API that touches the desktop; mounting it before `/api` also means prefix
+     * dispatch resolves the more specific path first on any host. The `/api`
+     * dispatcher below routes the same path to the same handler as a fallback,
+     * so the behaviour never depends on registration order.
+     */
+    scope.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: `${PREFIX}/api/reveal`,
+          handler: async (request, response) => {
+            const url = new URL(request.url ?? '/', 'http://localhost')
+            if (url.pathname !== `${PREFIX}/api/reveal`) {
+              sendJson(response, 404, { error: 'not found' })
+              return
+            }
+            try {
+              await handleReveal(request, response, url)
+            } catch (error) {
+              const status = typeof error === 'object' && error !== null && Number.isInteger(error.statusCode) ? error.statusCode : error instanceof SyntaxError ? 400 : 500
+              sendJson(response, status, { error: error instanceof Error ? error.message : String(error) })
+            }
+          },
+        }),
+      'prototype-workbench: reveal in file manager',
+    )
+
     scope.effect(
       () =>
         webServer.register({
@@ -1247,6 +1366,12 @@ function registerRoutes(ctx) {
                   : paths
                 const result = await applyAction(action, payload, ctx.get('attachments'), actionPaths)
                 sendJson(response, 200, result)
+                return
+              }
+              if (path === `${PREFIX}/api/reveal`) {
+                // Kept here as well so a host that dispatches `/api` before the
+                // more specific prefix still reveals instead of answering 404.
+                await handleReveal(request, response, url)
                 return
               }
               if (path === `${PREFIX}/api/evidence`) {
