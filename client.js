@@ -269,7 +269,7 @@ window.__ModuleLoader__.load({
       '.pw-tab[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#f2f5fa);color:var(--dsw-alias-label-primary,#12161c);font-weight:600}' +
       '.pw-spacer{flex:1}' +
       '.pw-badge{font-size:11.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums}' +
-      '.pw-body{display:flex;flex:1 1 auto;min-height:0;min-width:0}' +
+      '.pw-body{display:flex;align-items:stretch;flex:1 1 auto;min-height:0;min-width:0}' +
       '.pw-work{display:flex;flex-direction:column;min-width:0;min-height:0;flex:0 0 auto}' +
       '.pw-divider{position:relative;z-index:2;flex:0 0 8px;cursor:col-resize;touch-action:none;background:transparent;outline:none}' +
       '.pw-divider:after{content:"";position:absolute;left:3px;top:0;bottom:0;width:2px;background:var(--dsw-alias-border-l2,#e6eaf1)}' +
@@ -308,7 +308,7 @@ window.__ModuleLoader__.load({
       '.pw-btn:hover{background:var(--dsw-alias-bg-layer-2,#f3f6fb)}' +
       '.pw-btn[data-primary="1"]{background:var(--dsw-alias-brand-primary);border-color:transparent;color:#fff;font-weight:600}' +
       '.pw-btn:disabled{opacity:.45;cursor:default}' +
-      '.pw-canvas{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab}' +
+      '.pw-canvas{position:relative;flex:1 1 auto;min-height:200px;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab}' +
       '.pw-canvas[data-panning="1"]{cursor:grabbing}' +
       '.pw-stage{position:absolute;left:0;top:0;transform-origin:0 0}' +
       '.pw-obj{position:absolute;border-radius:10px;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.16),0 1px 2px rgba(15,23,42,.10);border:1px solid var(--dsw-alias-border-l2,#dde3ec);overflow:hidden}' +
@@ -1217,6 +1217,7 @@ window.__ModuleLoader__.load({
                   })
                 },
               }),
+              ),
               h('div', { className: 'pw-divider', role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': '调整画布与需求文档宽度', 'aria-valuemin': 20, 'aria-valuemax': 80, 'aria-valuenow': Math.round(splitPercent), onMouseDown: startSplitDrag, onKeyDown: function (event) { if (event.key === 'ArrowLeft') adjustSplit(-2); if (event.key === 'ArrowRight') adjustSplit(2) } }),
               h(PrdPane, {
                 splitWidth: 'calc(' + (100 - splitPercent) + '% - 4px)',
@@ -1253,7 +1254,6 @@ window.__ModuleLoader__.load({
                   })
                 },
               }),
-              ),
             ),
       )
     }
