@@ -20,7 +20,7 @@ curl -s http://127.0.0.1:<web-port>/prototype-workbench/api/health
 
 ## 结构
 
-- `index.js` — Host 半边：`webServer` 前缀路由读写 `<workspaceRoot>/.prototype-workbench/state.json`（每个工作区一份，解析不到时退回 `$DSH_HOME/prototype-workbench`）；注册 `update_prd`、`update_prototype`、`get_prototype_context`、`prototype_apply`、`delegate_to_specialist` 五个工具，并用 `systemPrompt.section({ order: 8500 })` 注入「PRD 是唯一事实源」策略。
+- `index.js` — Host 半边：`webServer` 前缀路由读写 `<workspaceRoot>/.prototype-workbench/state.json`（每个工作区一份，解析不到时退回 `$DSH_HOME/prototype-workbench`）；另有 `/vendor/*` 静态资源与 `/evidence/*` 区域截图读写（`POST /api/evidence` 落盘、`GET /evidence/<name>.png` 读回）；注册 `update_prd`、`update_prototype`、`get_prototype_context`、`prototype_apply`、`delegate_to_specialist` 五个工具，并用 `systemPrompt.section({ order: 8500 })` 注入「PRD 是唯一事实源」策略。
 - `client.js` — 浏览器半边：注册 `conversation.view` 工作台视图、会话 View“更多”菜单的显式入口、画布对象、PRD 联动及 `sidebarRight` 只读对话历史页签；保留宿主原生 composer。
 - `cordis.patch.yml` — bundle 补丁；`locale/` — 插件元信息；`docs/DETAIL.md` — 面板与数据流说明。
 - `.deepseek-harness/` — 会话记忆与逐轮日志，是对话记录的权威副本，随仓库同步，**不要删**。
@@ -36,7 +36,7 @@ curl -s http://127.0.0.1:<web-port>/prototype-workbench/api/health
 
 ## 当前状态
 
-- 已可用：会话 `conversation.view` 工作台、宿主原生底部 composer、右侧只读历史页签、画布左上悬浮可折叠路由树（最多 10 层）、画布/PRD 初始 50/50 且支持拖拽与键盘调宽、画布层统一接管手势（单一「选取」开关按位移判定点选/框选、平移、滚轮缩放，`pointerdown` capture + `wheel passive:false`，不冒泡成宿主聊天气泡拖拽）、拖拽一律走 `trackPointer` 并给 iframe 打 `pointer-events:none`（否则指针滑进 iframe 后拖拽卡死）、点选与框选都留可见选中效果（高亮框 + selector 标签、hover 框、虚线矩形）、画布点选把「元素 selector/id/data-* + 命中的 PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写进原生草稿、区域矩形选取并在浮层操作条上「发给模型」、右侧 PRD 为 Quill 富文本（`vendor/quill.js` + `vendor/turndown.js` 本地加载，失败回落 CDN；HTML↔Markdown 往返，Markdown 仍是唯一落盘格式，另有「源码」切换整份文本）、revision 数据写入。
+- 已可用：会话 `conversation.view` 工作台、宿主原生底部 composer、右侧只读历史页签、画布左上悬浮可折叠路由树（最多 10 层）、画布/PRD 初始 50/50 且支持拖拽与键盘调宽、画布层统一接管手势（单一「选取」开关按位移判定点选/框选、平移、滚轮缩放，`pointerdown` capture + `wheel passive:false`，不冒泡成宿主聊天气泡拖拽）、拖拽一律走 `trackPointer` 并给 iframe 打 `pointer-events:none`（否则指针滑进 iframe 后拖拽卡死）、点选与框选都留可见选中效果（高亮框 + selector 标签、hover 框、虚线矩形）、画布点选把「元素 selector/id/data-* + 命中的 PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写进原生草稿、区域矩形选取并在浮层操作条上「发给模型」/「截图到需求点」（截图由桥接脚本在 iframe 内调用 html2canvas 生成 PNG，存到 `<工作区>/.prototype-workbench/evidence/`，PRD 里只写一行 Markdown 图片）、点选/框选「发给模型」后停留在工作台视图不跳转、右侧 PRD 为 Quill 富文本（`vendor/quill.js` + `vendor/turndown.js` 本地加载，失败回落 CDN；HTML↔Markdown 往返，Markdown 仍是唯一落盘格式，另有「源码」切换整份文本）、revision 数据写入。
 - 数据：每个工作区一份 `.prototype-workbench/state.json`（自动新建目录；旧全局文档迁移一次）。单一事实源策略同时写进工具描述和 `systemPrompt.section`。
 - 测试：`node --test "test/*.test.js"` 覆盖文档位置、Markdown PRD 解析、HTML 片段替换、五个工具的注册与读写闭环（16 项）。
-- 限制：当前 Client 未公开 sandbox iframe 截图捕获接口，因此区域只保存坐标，不附截图；改完 `client.js` 需 Ctrl+R，改完 `index.js` 需重启 DSH。
+- 限制：区域截图依赖 iframe 内 html2canvas，原型含跨域图片时可能因像素污染失败（会给出可读错误，不会静默）；工作台视图内暂未渲染「AI 当前活动」状态条（宿主的 activity 行属于对话视图内部组件，尚未找到可供插件订阅的公开信号）；改完 `client.js` 需 Ctrl+R，改完 `index.js` 需重启 DSH。

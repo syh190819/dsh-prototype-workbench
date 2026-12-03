@@ -38,7 +38,8 @@
 3. 命中元素后画布上出现高亮框与 selector 标签，浮层操作条提供「发给模型」；右栏富文本按锚点精确匹配、再包含匹配、最后按可见文字前 12 字模糊匹配并滚动定位。
 4. 框选时画布层画虚线矩形，松手把矩形换算回页面坐标并夹进 `[0, route 视口]`，浮动操作条贴在矩形下方。
 5. 对框选区域，浮层操作栏可直接把坐标作为区域证据写入（需选目标章节），或「发给模型」把「路由 + 区域坐标 + 命中的 PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写进原生聊天草稿；不自动发送。保存状态会区分未保存、保存中、成功、失败；失败时提供重试或冲突提示。
-6. 目前没有受支持的 iframe 截图捕获 API，故不附带截图，且保持 iframe sandbox 不变。
+6. 截图不依赖父窗口读 iframe（sandbox 是不透明源，父窗口拿不到 DOM）：桥接脚本在 iframe 内部按需插入 `/prototype-workbench/vendor/html2canvas.min.js`，对 `document.body` 的指定矩形跑 `html2canvas` → `toDataURL('image/png')` → `postMessage` 回画布。20 秒超时；原型里若有跨域图片导致画布被污染，返回可读错误而不是静默失败。PNG 经 `POST /prototype-workbench/api/evidence` 落成 `<工作区>/.prototype-workbench/evidence/<随机名>.png`（≤16MB），再由 `GET /prototype-workbench/evidence/<name>.png?sessionId=` 读回；PRD 里只写一行 Markdown 图片语法，Markdown 仍是唯一落盘格式。
+7. 区域浮层操作条上的「截图到需求点」把截图追加到目标章节正文末尾（`![选中区域 W×H（导出 Npx）](…png?sessionId=…)`），富文本编辑器里立刻可见。
 
 ### 点选元素 → 带回 PRD 条款
 
@@ -46,7 +47,7 @@
 
 1. bridge 除选择器外还回传元素身份：`id`、`name`、`role`、`type`、`aria-label` 与全部 `data-*`（最多 16 个，值截断 80 字符），这些是 HTML 里唯一定位的凭据。
 2. 客户端据此匹配 PRD 章节（先按 `anchors` 精确匹配、再包含匹配、最后按元素文字匹配），把命中的标题、正文与章节锚点一起写进上下文。
-3. 点选后画布上的浮层操作条出现「发给模型」，点击即把「路由 + 视口 + 元素身份 + PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写入原生草稿；框选区域的草稿同样追加这条同步要求。仍然不自动发送，由用户确认后发出。
+3. 点选后画布上的浮层操作条出现「发给模型」，点击即把「路由 + 视口 + 元素身份 + PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写入原生草稿；框选区域的草稿同样追加这条同步要求。仍然不自动发送，由用户确认后发出。**点击后停留在工作台视图**（不跳回对话记录）：草稿已写好，用户就在下方原生 composer 里确认发送。
 
 ## 路由层级
 

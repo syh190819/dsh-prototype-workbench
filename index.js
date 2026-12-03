@@ -1155,6 +1155,46 @@ function registerRoutes(ctx) {
       'prototype-workbench: vendor assets',
     )
 
+    /**
+     * Region snapshots live next to the document and are served back from this
+     * prefix, so a PRD clause can reference one with plain Markdown image syntax
+     * (`![…](/prototype-workbench/evidence/xxx.png?sessionId=…)`). Keeping them
+     * as files matters: a PNG of a prototype region must never land in state.json.
+     */
+    const EVIDENCE_FILE = /^[a-z0-9]{6,64}\.png$/
+
+    scope.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: `${PREFIX}/evidence`,
+          handler: async (request, response) => {
+            const url = new URL(request.url ?? '/', 'http://localhost')
+            const name = url.pathname.startsWith(`${PREFIX}/evidence/`) ? url.pathname.slice(`${PREFIX}/evidence/`.length) : ''
+            const sessionId = url.searchParams.get('sessionId')
+            if (request.method !== 'GET' || !EVIDENCE_FILE.test(name)) {
+              response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+              response.end('not found')
+              return
+            }
+            try {
+              const paths = workspacePaths(workspaceRootForSession(scope, sessionId))
+              const body = await readFile(join(paths.dir, 'evidence', name))
+              response.writeHead(200, {
+                'content-type': 'image/png',
+                'content-length': String(body.byteLength),
+                'cache-control': 'private, max-age=300',
+              })
+              response.end(body)
+            } catch {
+              response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+              response.end('not found')
+            }
+          },
+        }),
+      'prototype-workbench: region snapshots',
+    )
+
     scope.effect(
       () =>
         webServer.register({
@@ -1196,6 +1236,35 @@ function registerRoutes(ctx) {
                   : paths
                 const result = await applyAction(action, payload, ctx.get('attachments'), actionPaths)
                 sendJson(response, 200, result)
+                return
+              }
+              if (path === `${PREFIX}/api/evidence`) {
+                if (request.method !== 'POST') {
+                  sendJson(response, 405, { error: 'method not allowed' })
+                  return
+                }
+                const payload = JSON.parse(await readBody(request))
+                const dataUrl = requireString(payload?.dataUrl, 'dataUrl', 24 * 1024 * 1024)
+                const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
+                if (match === null) {
+                  sendJson(response, 400, { error: 'dataUrl must be a base64 PNG' })
+                  return
+                }
+                const bytes = Buffer.from(match[1], 'base64')
+                if (bytes.byteLength === 0 || bytes.byteLength > 16 * 1024 * 1024) {
+                  sendJson(response, 400, { error: 'evidence image is empty or too large (max 16MB)' })
+                  return
+                }
+                const evidenceDir = join(paths.dir, 'evidence')
+                await mkdir(evidenceDir, { recursive: true })
+                const name = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.png`
+                await writeFile(join(evidenceDir, name), bytes)
+                sendJson(response, 200, {
+                  ok: true,
+                  name,
+                  bytes: bytes.byteLength,
+                  url: `${PREFIX}/evidence/${name}`,
+                })
                 return
               }
               if (path === `${PREFIX}/api/health`) {

@@ -129,6 +129,16 @@ window.__ModuleLoader__.load({
         'if(d.type==="marquee-end"&&d.x!==undefined){var el=document.elementFromPoint(d.x,d.y);' +
         'if(el&&el.nodeType===1&&el!==document.body&&el!==document.documentElement)parent.postMessage({__pw:1,type:"picked",selector:sel(el),' +
         'tag:el.tagName.toLowerCase(),label:(el.textContent||"").trim().slice(0,90),id:el.id||"",attrs:at(el),box:box(el)},"*")}' +
+        'if(d.type==="snapshot"&&typeof d.id==="string"){(function(rid,rect,scale,src){' +
+        'var fail=function(msg){parent.postMessage({__pw:1,type:"snapshot",id:rid,ok:false,error:msg},"*")};' +
+        'var go=function(){var fn=window.html2canvas;if(typeof fn!=="function"){fail("html2canvas 未加载");return}' +
+        'fn(document.body,{x:rect.x,y:rect.y,width:rect.width,height:rect.height,backgroundColor:"#ffffff",scale:scale,logging:false,useCORS:true,allowTaint:false}).then(function(c){' +
+        'var url="";try{url=c.toDataURL("image/png")}catch(err){fail("截图像素被跨域资源污染，浏览器不允许导出");return}' +
+        'parent.postMessage({__pw:1,type:"snapshot",id:rid,ok:url!=="",dataUrl:url,width:c.width,height:c.height},"*")' +
+        '}).catch(function(err){fail(String(err&&err.message||err))})};' +
+        'if(typeof window.html2canvas==="function"){go();return}' +
+        'var tag=document.createElement("script");tag.src=src;tag.onload=go;tag.onerror=function(){fail("html2canvas 加载失败")};document.head.appendChild(tag)' +
+        '})(d.id,d.rect||{x:0,y:0,width:0,height:0},typeof d.scale==="number"?d.scale:1,String(d.src||""))}' +
         '});' +
         '})();</scr' +
         'ipt>'
@@ -215,6 +225,9 @@ window.__ModuleLoader__.load({
       out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
       out = out.replace(/(^|[\s(（])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+      out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (whole, alt, src) {
+        return '<img class="pw-mdimg" alt="' + alt + '" src="' + src.replace(/"/g, '&quot;') + '">'
+      })
       out = out.replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
       return out
     }
@@ -584,6 +597,8 @@ window.__ModuleLoader__.load({
       '.pw-mdhint-error{color:#b42318}' +
       '.pw-selectbar{z-index:10;padding:4px 5px}' +
       '.pw-actionlabel{max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 6px;border-radius:5px;background:rgba(43,92,255,.1);color:#2b5cff;font:10.5px/1.5 ui-monospace,Menlo,Consolas,monospace}' +
+      '.pw-actionerror{color:#b42318;font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.pw-mdimg{display:block;max-width:100%;margin:6px 0;border:1px solid var(--dsw-alias-border-l1,#dfe5ee);border-radius:6px;background:#fff}' +
       '.pw-sectionselect{max-width:220px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:6px;padding:4px 6px;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-history{display:flex;flex-direction:column;height:100%;min-height:0}' +
       '.pw-historylog{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}' +
@@ -820,6 +835,99 @@ window.__ModuleLoader__.load({
        * Fit the object into the visible canvas and centre it. A 1440px route is
        * wider than any centre column, so opening one at 100% would clip it.
        */
+      var captureSeq = useRef(0)
+      var pendingCapture = useRef(null)
+      if (pendingCapture.current === null) pendingCapture.current = {}
+      var capturingPair = useState(false)
+      var capturing = capturingPair[0]
+      var setCapturing = capturingPair[1]
+      var captureErrorPair = useState(null)
+      var captureError = captureErrorPair[0]
+      var setCaptureError = captureErrorPair[1]
+
+      /**
+       * Ask the frame to rasterise one region of the prototype. The bridge runs
+       * html2canvas inside the frame (it owns the document), so this side only
+       * posts the rectangle and waits for the PNG data URL.
+       */
+      var captureRegion = useCallback(function (rect) {
+        return new Promise(function (resolve, reject) {
+          var frame = frameRef.current
+          if (frame === null || frame.contentWindow === null) {
+            reject(new Error('原型还没加载完，稍后再试'))
+            return
+          }
+          captureSeq.current += 1
+          var id = 'cap-' + captureSeq.current
+          var timer = setTimeout(function () {
+            delete pendingCapture.current[id]
+            reject(new Error('截图超时：原型里可能有跨域图片，浏览器不允许读取像素'))
+          }, 20000)
+          pendingCapture.current[id] = function (payload) {
+            clearTimeout(timer)
+            delete pendingCapture.current[id]
+            if (payload.ok === true && typeof payload.dataUrl === 'string' && payload.dataUrl.indexOf('data:image/png;base64,') === 0) {
+              resolve(payload)
+              return
+            }
+            reject(new Error(typeof payload.error === 'string' && payload.error !== '' ? payload.error : '截图失败'))
+          }
+          frame.contentWindow.postMessage(
+            {
+              __pw: 1,
+              type: 'snapshot',
+              id: id,
+              rect: {
+                x: Math.round(rect.x),
+                y: Math.round(rect.y),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+              },
+              scale: Math.min(2, Math.max(1, Number(window.devicePixelRatio) || 1)),
+              src: new URL('/prototype-workbench/vendor/html2canvas.min.js', document.baseURI).href,
+            },
+            '*',
+          )
+        })
+      }, [])
+
+      /** Capture the current region, store the PNG next to the document, link it. */
+      var snapshotRegion = function (sectionId) {
+        if (viewState.region === null || capturing === true) return
+        setCaptureError(null)
+        setCapturing(true)
+        captureRegion(viewState.region)
+          .then(function (result) {
+            return fetch(apiUrl('/prototype-workbench/api/evidence'), {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                dataUrl: result.dataUrl,
+                width: result.width,
+                height: result.height,
+                sessionId: currentSessionId,
+              }),
+            }).then(function (response) {
+              return response.json().then(function (payload) {
+                if (!response.ok || payload.ok !== true) {
+                  throw new Error(payload && payload.error ? payload.error : '保存截图失败（HTTP ' + response.status + '）')
+                }
+                return payload
+              })
+            })
+          })
+          .then(function (payload) {
+            setCapturing(false)
+            if (typeof props.onAttachSnapshot === 'function') {
+              props.onAttachSnapshot(sectionId, payload.url, viewState.region, payload.width, payload.height)
+            }
+          })
+          .catch(function (error) {
+            setCapturing(false)
+            setCaptureError(String(error && error.message ? error.message : error))
+          })
+      }
+
       var fit = useCallback(
         function () {
           var el = canvasRef.current
@@ -863,6 +971,11 @@ window.__ModuleLoader__.load({
             if (frame === null || event.source !== frame.contentWindow) return
             var data = event.data
             if (data === null || typeof data !== 'object' || data.__pw !== 1) return
+            if (data.type === 'snapshot') {
+              var waiter = pendingCapture.current[data.id]
+              if (typeof waiter === 'function') waiter(data)
+              return
+            }
             if (data.type !== 'picked' && data.type !== 'hover') return
             if (data.type === 'hover') {
               var hoverBox = data.box
@@ -1307,6 +1420,19 @@ window.__ModuleLoader__.load({
                   },
                   '附加到需求点',
                 ),
+                h(
+                  'button',
+                  {
+                    className: 'pw-btn',
+                    disabled: capturing === true || !route.prd.some(function (item) { return item.id === viewState.focusedPrdId }),
+                    onClick: function () {
+                      if (route.prd.some(function (item) { return item.id === viewState.focusedPrdId })) snapshotRegion(viewState.focusedPrdId)
+                    },
+                    title: '把选中的原型区域截成 PNG，存进所选需求点（Markdown 图片）',
+                  },
+                  capturing === true ? '截图中…' : '截图到需求点',
+                ),
+                captureError !== null ? h('span', { className: 'pw-actionerror', title: captureError }, '截图失败') : null,
                 h('button', { className: 'pw-btn', onClick: function () { setView({ region: null }) } }, '取消'),
               )
             : null,
@@ -1916,10 +2042,11 @@ window.__ModuleLoader__.load({
           (focused
             ? '关联条款：【' + focused.title + '】' + focused.body + '\n'
             : '目前没有指定关联条款；如果需要新条款，请先用 update_prd 补一条。\n') +
-          '注意：未附带截图。\n' +
+          '如需截图，画面浮层上有「截图到需求点」。\n' +
           syncRuleText()
         inputActions.setDraft(text)
-        if (typeof props.openView === 'function') props.openView('chat', '')
+        // Stay in the workbench: the activity strip above the composer reports
+        // what the agent is doing, so jumping to the transcript is not needed.
         setView({ region: null, mode: 'off' })
       }
 
@@ -1939,7 +2066,6 @@ window.__ModuleLoader__.load({
           '路由：' + route.path + '（' + route.width + '×' + route.height + '）\n' +
           syncRuleText()
         inputActions.setDraft(text)
-        if (typeof props.openView === 'function') props.openView('chat', '')
       }
 
       return h(
@@ -2026,8 +2152,22 @@ window.__ModuleLoader__.load({
                   }
                   var text = '请根据原型区域补充需求：\n路由：' + route.path + '\n视口坐标（CSS px）：x=' + rect.x + ', y=' + rect.y + ', width=' + rect.width + ', height=' + rect.height + '\n注意：未附带截图。\n' + syncRuleText()
                   inputActions.setDraft(text)
-                  if (typeof props.openView === 'function') props.openView('chat', '')
                   setView({ region: null, mode: 'off' })
+                },
+                onAttachSnapshot: function (sectionId, url, rect, width, height) {
+                  var suffix = currentSessionId === null ? '' : '?sessionId=' + encodeURIComponent(currentSessionId)
+                  var caption = '选中区域 ' + Math.round(rect.width) + '×' + Math.round(rect.height) + (width ? '（导出 ' + width + 'px）' : '')
+                  mutate(function (draft) {
+                    draft.routes.forEach(function (item) {
+                      if (item.id !== route.id) return
+                      item.prd.forEach(function (section) {
+                        if (section.id !== sectionId) return
+                        var body = typeof section.body === 'string' ? section.body.replace(/\s+$/, '') : ''
+                        section.body = (body === '' ? '' : body + '\n\n') + '![' + caption + '](' + url + suffix + ')'
+                      })
+                    })
+                  })
+                  setView({ region: null })
                 },
                 onPick: onPick,
                 onSendToModel: sendSelectionToModel,
