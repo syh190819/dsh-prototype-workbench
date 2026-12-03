@@ -194,6 +194,162 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /**
+     * Track one drag gesture for its whole life. Pointer events cover mouse,
+     * pen and touch; the extra mouse listeners keep wheel-less fallbacks and older
+     * engines working (every handler recomputes absolute positions, so a stray
+     * duplicate event is harmless). Release is also detected on blur, tab hide,
+     * Escape and pointercancel, which is what stops a drag from sticking when the
+     * button is released outside the window or over a child frame.
+     */
+    /**
+     * Inline Markdown for the rendered PRD. Everything is escaped first, so a
+     * prototype note can never inject markup into the workbench.
+     */
+    function markdownInline(text) {
+      var out = String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+      out = out.replace(/`([^`]+)`/g, '<code>$1</code>')
+      out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
+      out = out.replace(/(^|[\s(（])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+      out = out.replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+      return out
+    }
+
+    /**
+     * Split a Markdown document into top-level blocks that remember the exact
+     * slice of source they came from. Editing a block rewrites only that slice,
+     * so blank lines, ordering and anchors outside the block stay untouched.
+     */
+    function markdownBlocks(markdown) {
+      var text = String(markdown === null || markdown === undefined ? '' : markdown).replace(/\r\n?/g, '\n')
+      var lines = text.split('\n')
+      var offsets = []
+      var cursor = 0
+      var lineIndex
+      for (lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+        offsets.push(cursor)
+        cursor += lines[lineIndex].length + 1
+      }
+      var blocks = []
+      var push = function (kind, startLine, endLine, html) {
+        var last = Math.min(endLine, lines.length) - 1
+        if (last < startLine) last = startLine
+        blocks.push({
+          kind: kind,
+          start: offsets[startLine],
+          end: offsets[last] + lines[last].length,
+          raw: lines.slice(startLine, last + 1).join('\n'),
+          html: html,
+        })
+      }
+      var i = 0
+      while (i < lines.length) {
+        var line = lines[i]
+        if (/^\s*$/.test(line)) {
+          i += 1
+          continue
+        }
+        if (/^\s*```/.test(line)) {
+          var fenceEnd = i + 1
+          while (fenceEnd < lines.length && !/^\s*```/.test(lines[fenceEnd])) fenceEnd += 1
+          var codeBody = lines
+            .slice(i + 1, fenceEnd)
+            .map(function (row) {
+              return row.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            })
+            .join('\n')
+          push('code', i, Math.min(lines.length, fenceEnd + 1), '<pre><code>' + codeBody + '</code></pre>')
+          i = fenceEnd + 1
+          continue
+        }
+        var heading = /^(#{1,6})[ \t]+(.*)$/.exec(line)
+        if (heading) {
+          var level = heading[1].length
+          var hashes = ''
+          for (var hash = 0; hash < level; hash += 1) hashes += '#'
+          push('h' + level, i, i + 1, '<span class="pw-mdhash">' + hashes + '</span>' + markdownInline(heading[2]))
+          i += 1
+          continue
+        }
+        if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+          push('hr', i, i + 1, '')
+          i += 1
+          continue
+        }
+        if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+          var items = []
+          var listStart = i
+          while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+            items.push('<li>' + markdownInline(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, '')) + '</li>')
+            i += 1
+          }
+          push('list', listStart, i, '<ul>' + items.join('') + '</ul>')
+          continue
+        }
+        if (/^\s*>\s?/.test(line)) {
+          var quotes = []
+          var quoteStart = i
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+            quotes.push(markdownInline(lines[i].replace(/^\s*>\s?/, '')))
+            i += 1
+          }
+          push('quote', quoteStart, i, '<blockquote>' + quotes.join('<br>') + '</blockquote>')
+          continue
+        }
+        var paragraph = []
+        var paragraphStart = i
+        while (
+          i < lines.length &&
+          !/^\s*$/.test(lines[i]) &&
+          !/^(#{1,6})[ \t]+/.test(lines[i]) &&
+          !/^\s*```/.test(lines[i]) &&
+          !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i]) &&
+          !/^\s*>/.test(lines[i])
+        ) {
+          paragraph.push(markdownInline(lines[i]))
+          i += 1
+        }
+        push('p', paragraphStart, i, '<p>' + paragraph.join('<br>') + '</p>')
+      }
+      return blocks
+    }
+
+    function trackPointer(onMove, onEnd) {
+      var finished = false
+      var finish = function () {
+        if (finished) return
+        finished = true
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('mousemove', onMove)
+        window.removeEventListener('pointerup', finish)
+        window.removeEventListener('mouseup', finish)
+        window.removeEventListener('pointercancel', finish)
+        window.removeEventListener('blur', finish)
+        window.removeEventListener('keydown', onKey)
+        document.removeEventListener('visibilitychange', onHide)
+        if (onEnd) onEnd()
+      }
+      var onKey = function (event) {
+        if (event.key === 'Escape') finish()
+      }
+      var onHide = function () {
+        if (document.visibilityState === 'hidden') finish()
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('mousemove', onMove)
+      window.addEventListener('pointerup', finish)
+      window.addEventListener('mouseup', finish)
+      window.addEventListener('pointercancel', finish)
+      window.addEventListener('blur', finish)
+      window.addEventListener('keydown', onKey)
+      document.addEventListener('visibilitychange', onHide)
+      return finish
+    }
+
     // ------------------------------------------------------------------ store
 
     /** Module-scoped document store shared by the panel and the chat tab. */
@@ -429,6 +585,22 @@ window.__ModuleLoader__.load({
       '.pw-mdbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;flex:0 0 auto}' +
       '.pw-mdhint{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary,#8b95a3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
       '.pw-mdnotes{flex:0 0 auto;max-height:120px;overflow:auto;padding:6px 10px;border-top:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-mdview{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 14px;font-size:13px;line-height:1.72;color:var(--dsw-alias-label-primary,#1f2733)}' +
+      '.pw-mdblock{padding:2px 6px;margin:2px -6px;border-radius:7px;cursor:text;outline:none}' +
+      '.pw-mdblock:hover{background:rgba(43,92,255,.05)}' +
+      '.pw-mdblock:focus-visible{box-shadow:inset 0 0 0 1px rgba(43,92,255,.35)}' +
+      '.pw-mdblock-h1,.pw-mdblock-h2{font-weight:650;font-size:15px;margin:12px 0 2px}' +
+      '.pw-mdblock-h1{font-size:18px}' +
+      '.pw-mdblock-h3,.pw-mdblock-h4,.pw-mdblock-h5,.pw-mdblock-h6{font-weight:600;font-size:13.5px;margin:10px 0 2px}' +
+      '.pw-mdhash{color:#b6c0d4;margin-right:6px;font-weight:400}' +
+      '.pw-mdblock-p p{margin:4px 0}' +
+      '.pw-mdblock-list ul{margin:4px 0;padding-left:20px}' +
+      '.pw-mdblock-list li{margin:2px 0}' +
+      '.pw-mdblock-code pre{margin:6px 0;padding:8px 10px;border-radius:7px;background:#f4f6fa;overflow:auto;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}' +
+      '.pw-mdblock-quote blockquote{margin:6px 0;padding-left:10px;border-left:3px solid #dbe2ee;color:#5b6780}' +
+      '.pw-mdblock-hr{border-top:1px solid #e6eaf1;height:0;margin:10px 0;padding:0}' +
+      '.pw-mdblock code{padding:1px 4px;border-radius:4px;background:#eef1f7;font:12px ui-monospace,Menlo,Consolas,monospace}' +
+      '.pw-mdeditor{width:100%;min-height:110px;box-sizing:border-box;resize:vertical;padding:8px 10px;border:1px solid #2b5cff;border-radius:8px;background:#fff;color:inherit;font:12.5px/1.7 ui-monospace,Menlo,Consolas,monospace;outline:none}' +
       '.pw-route{padding:7px 9px;margin:3px 6px;border-radius:8px;cursor:pointer;border:1px solid transparent}' +
       '.pw-route:hover{background:var(--dsw-alias-bg-layer-2,#f5f7fb)}' +
       '.pw-route[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#eef2ff);border-color:var(--dsw-alias-brand-primary,#c7d4ff)}' +
@@ -439,11 +611,13 @@ window.__ModuleLoader__.load({
       '.pw-x{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
       '.pw-btn{border:1px solid var(--dsw-alias-border-l2,#dde3ec);background:var(--dsw-alias-bg-layer-1,#fff);color:inherit;border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;font-family:inherit}' +
       '.pw-btn:hover{background:var(--dsw-alias-bg-layer-2,#f3f6fb)}' +
-      '.pw-btn[data-primary="1"]{background:var(--dsw-alias-brand-primary);border-color:transparent;color:#fff;font-weight:600}' +
+      '.pw-btn[data-primary="1"]{background:var(--dsw-alias-brand-primary,#2b5cff);border-color:transparent;color:#fff;font-weight:600}' +
       '.pw-btn:disabled{opacity:.45;cursor:default}' +
       '.pw-canvas{position:relative;flex:1 1 auto;min-height:200px;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}' +
       '.pw-canvas[data-mode="region"]{cursor:crosshair}' +
       '.pw-canvas[data-mode="pick"]{cursor:cell}' +
+        '.pw-canvas[data-dragging="1"]{cursor:grabbing}' +
+        '.pw-canvas[data-dragging="1"] .pw-frame,.pw-body[data-dragging="1"] .pw-frame{pointer-events:none}' +
       '.pw-canvas[data-panning="1"]{cursor:grabbing}' +
       '.pw-stage{position:absolute;left:0;top:0;transform-origin:0 0}' +
       '.pw-obj{position:absolute;border-radius:10px;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.16),0 1px 2px rgba(15,23,42,.10);border:1px solid var(--dsw-alias-border-l2,#dde3ec);overflow:hidden}' +
@@ -617,6 +791,10 @@ window.__ModuleLoader__.load({
       var dragRef = useRef(null)
       var canvasRef = useRef(null)
       var marqueeRef = useRef(null)
+      var dragPair = useState(false)
+      var dragging = dragPair[0]
+      var setDragging = dragPair[1]
+      var endDragRef = useRef(null)
       var marqueePair = useState(null)
       var marquee = marqueePair[0]
       var setMarquee = marqueePair[1]
@@ -726,6 +904,7 @@ window.__ModuleLoader__.load({
       var beginDrag = function (event, kind) {
         event.preventDefault()
         event.stopPropagation()
+        if (dragRef.current !== null) return
         dragRef.current = {
           kind: kind,
           startX: event.clientX,
@@ -735,27 +914,28 @@ window.__ModuleLoader__.load({
           width: size.width,
           height: size.height,
         }
-        var onMove = function (moveEvent) {
-          var drag = dragRef.current
-          if (drag === null) return
-          var dx = (moveEvent.clientX - drag.startX) / zoom
-          var dy = (moveEvent.clientY - drag.startY) / zoom
-          if (drag.kind === 'pan') setOffset({ x: drag.offsetX + dx, y: drag.offsetY + dy })
-          if (drag.kind === 'object') setOffset({ x: drag.offsetX + dx, y: drag.offsetY + dy })
-          if (drag.kind === 'resize') {
-            setSize({
-              width: Math.max(160, Math.round(drag.width + dx)),
-              height: Math.max(120, Math.round(drag.height + dy)),
-            })
-          }
-        }
-        var onUp = function () {
-          dragRef.current = null
-          window.removeEventListener('mousemove', onMove)
-          window.removeEventListener('mouseup', onUp)
-        }
-        window.addEventListener('mousemove', onMove)
-        window.addEventListener('mouseup', onUp)
+        setDragging(true)
+        endDragRef.current = trackPointer(
+          function (moveEvent) {
+            var drag = dragRef.current
+            if (drag === null) return
+            var dx = (moveEvent.clientX - drag.startX) / zoom
+            var dy = (moveEvent.clientY - drag.startY) / zoom
+            if (drag.kind === 'pan') setOffset({ x: drag.offsetX + dx, y: drag.offsetY + dy })
+            if (drag.kind === 'object') setOffset({ x: drag.offsetX + dx, y: drag.offsetY + dy })
+            if (drag.kind === 'resize') {
+              setSize({
+                width: Math.max(160, Math.round(drag.width + dx)),
+                height: Math.max(120, Math.round(drag.height + dy)),
+              })
+            }
+          },
+          function () {
+            dragRef.current = null
+            endDragRef.current = null
+            setDragging(false)
+          },
+        )
       }
 
       var srcDoc = useMemo(
@@ -807,9 +987,9 @@ window.__ModuleLoader__.load({
               setMarquee(current)
             }
             var up = function () {
-              window.removeEventListener('mousemove', move)
-              window.removeEventListener('mouseup', up)
               setMarquee(null)
+              setDragging(false)
+              endDragRef.current = null
               if (current.width < 4 || current.height < 4) return
               var left = current.x / zoom - offset.x
               var top = current.y / zoom - offset.y - 26
@@ -822,11 +1002,18 @@ window.__ModuleLoader__.load({
               if (x1 - x0 < 2 || y1 - y0 < 2) return
               setView({ region: { x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) } })
             }
-            window.addEventListener('mousemove', move)
-            window.addEventListener('mouseup', up)
+            setDragging(true)
+            endDragRef.current = trackPointer(move, up)
           }
           var onDown = function (event) {
             if (event.button !== 0) return
+            if (dragRef.current !== null || endDragRef.current !== null) {
+              // A gesture that never saw its release must not block the next press.
+              if (endDragRef.current !== null) endDragRef.current()
+              dragRef.current = null
+              setDragging(false)
+              return
+            }
             if (isControl(event.target)) return
             if (mode === 'region') {
               event.preventDefault()
@@ -865,6 +1052,15 @@ window.__ModuleLoader__.load({
           }
         },
         [mode, zoom, offset.x, offset.y, size.width, size.height],
+      )
+
+      useEffect(
+        function () {
+          return function () {
+            if (endDragRef.current !== null) endDragRef.current()
+          }
+        },
+        [],
       )
 
       var hoverBox = viewState.hover !== null && viewState.hover.box ? viewState.hover.box : null
@@ -942,6 +1138,7 @@ window.__ModuleLoader__.load({
             className: 'pw-canvas',
             ref: canvasRef,
             'data-mode': mode,
+            'data-dragging': dragging ? '1' : undefined,
           },
           h(RouteTree, { state: state, onSelect: props.onSelectRoute, onAdd: props.onAddRoute }),
           h(
@@ -1068,6 +1265,12 @@ window.__ModuleLoader__.load({
     }
 
     /** Right column: the PRD as one editable Markdown document. */
+    /**
+     * PRD pane. Renders the document as Markdown (headings, lists, code), and
+     * lets any block be edited in place: click a block to get a raw textarea for
+     * exactly that slice, blur or ⌘/Ctrl+Enter to write it back. A 「源码」 toggle
+     * exposes the whole document for bulk edits.
+     */
     function PrdPane(props) {
       var route = props.route
       var state = props.state
@@ -1078,6 +1281,12 @@ window.__ModuleLoader__.load({
       var errorPair = useState('')
       var error = errorPair[0]
       var setError = errorPair[1]
+      var panePair = useState('preview')
+      var paneMode = panePair[0]
+      var setPaneMode = panePair[1]
+      var editPair = useState(null)
+      var editing = editPair[0]
+      var setEditing = editPair[1]
 
       var source = useMemo(
         function () {
@@ -1085,16 +1294,22 @@ window.__ModuleLoader__.load({
         },
         [route.prd],
       )
+      var value = text === null ? source : text
+      var blocks = useMemo(
+        function () {
+          return markdownBlocks(value)
+        },
+        [value],
+      )
 
       useEffect(
         function () {
           setText(source)
           setError('')
+          setEditing(null)
         },
         [route.id, source],
       )
-
-      var value = text === null ? source : text
 
       var commit = function (next) {
         var sections
@@ -1102,16 +1317,79 @@ window.__ModuleLoader__.load({
           sections = parsePrdMarkdown(next, route.prd)
         } catch (failure) {
           setError(String(failure && failure.message ? failure.message : failure))
-          return
+          return false
         }
         setError('')
         props.onSavePrd(sections)
+        return true
+      }
+
+      var commitBlock = function (index, next) {
+        var block = blocks[index]
+        setEditing(null)
+        if (!block) return
+        var merged = value.slice(0, block.start) + next + value.slice(block.end)
+        setText(merged)
+        commit(merged)
       }
 
       var notes = state.annotations.filter(function (note) {
         return note.routeId === route.id
       })
       var focused = route.prd.some(function (item) { return item.id === viewState.focusedPrdId })
+      var addSection = function () {
+        var next = value.replace(/\s+$/, '') + '\n\n## 新章节\n\n'
+        setText(next)
+        commit(next)
+      }
+
+      var blocksView =
+        blocks.length === 0
+          ? h('div', { className: 'pw-empty' }, '还没有 PRD。点「+ 章节」用 ## 标题 写第一条规则。')
+          : blocks.map(function (block, index) {
+              if (editing !== null && editing.index === index) {
+                return h('textarea', {
+                  key: 'edit-' + index,
+                  className: 'pw-mdeditor',
+                  autoFocus: true,
+                  spellCheck: false,
+                  'aria-label': '编辑这一段 Markdown',
+                  value: editing.value,
+                  onChange: function (event) {
+                    setEditing({ index: index, value: event.target.value })
+                  },
+                  onBlur: function () {
+                    commitBlock(index, editing.value)
+                  },
+                  onKeyDown: function (event) {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setEditing(null)
+                    }
+                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                      event.preventDefault()
+                      commitBlock(index, editing.value)
+                    }
+                  },
+                })
+              }
+              return h('div', {
+                key: 'block-' + index,
+                className: 'pw-mdblock pw-mdblock-' + block.kind,
+                tabIndex: 0,
+                title: '点击编辑这一段',
+                onClick: function () {
+                  setEditing({ index: index, value: block.raw })
+                },
+                onKeyDown: function (event) {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    setEditing({ index: index, value: block.raw })
+                  }
+                },
+                dangerouslySetInnerHTML: { __html: block.html },
+              })
+            })
 
       return h(
         'div',
@@ -1126,15 +1404,27 @@ window.__ModuleLoader__.load({
             'button',
             {
               className: 'pw-btn',
-              title: '在文末追加一个二级标题',
+              'data-primary': paneMode === 'preview' ? '1' : undefined,
+              title: '按 Markdown 渲染结果查看，点任意段落就地编辑',
               onClick: function () {
-                var next = value.replace(/\s+$/, '') + '\n\n## 新章节\n\n'
-                setText(next)
-                commit(next)
+                setPaneMode('preview')
               },
             },
-            '+ 章节',
+            '预览',
           ),
+          h(
+            'button',
+            {
+              className: 'pw-btn',
+              'data-primary': paneMode === 'source' ? '1' : undefined,
+              title: '直接编辑整份 Markdown 源码',
+              onClick: function () {
+                setPaneMode('source')
+              },
+            },
+            '源码',
+          ),
+          h('button', { className: 'pw-btn', title: '在文末追加一个二级标题', onClick: addSection }, '+ 章节'),
           h(
             'button',
             {
@@ -1187,24 +1477,26 @@ window.__ModuleLoader__.load({
               ),
             )
           : null,
-        h('textarea', {
-          className: 'pw-md',
-          spellCheck: false,
-          'aria-label': 'PRD Markdown 源码',
-          value: value,
-          onChange: function (event) {
-            setText(event.target.value)
-          },
-          onBlur: function () {
-            if (text !== null && text !== source) commit(text)
-          },
-          onKeyDown: function (event) {
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-              event.preventDefault()
-              commit(value)
-            }
-          },
-        }),
+        paneMode === 'source'
+          ? h('textarea', {
+              className: 'pw-md',
+              spellCheck: false,
+              'aria-label': 'PRD Markdown 源码',
+              value: value,
+              onChange: function (event) {
+                setText(event.target.value)
+              },
+              onBlur: function () {
+                if (text !== null && text !== source) commit(text)
+              },
+              onKeyDown: function (event) {
+                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                  event.preventDefault()
+                  commit(value)
+                }
+              },
+            })
+          : h('div', { className: 'pw-mdview' }, blocksView),
         notes.length > 0
           ? h(
               'div',
@@ -1290,6 +1582,9 @@ window.__ModuleLoader__.load({
       var splitPercent = splitPair[0]
       var setSplitPercent = splitPair[1]
       var bodyRef = useRef(null)
+      var splitDragPair = useState(false)
+      var splitDragging = splitDragPair[0]
+      var setSplitDragging = splitDragPair[1]
       var offset = { x: objectBox.x, y: objectBox.y }
       var size = {
         width: objectBox.width,
@@ -1347,9 +1642,8 @@ window.__ModuleLoader__.load({
           var percent = ((moveEvent.clientX - bounds.left) / bounds.width) * 100
           setSplitPercent(Math.max(20, Math.min(80, percent)))
         }
-        var up = function () { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up) }
-        window.addEventListener('mousemove', move)
-        window.addEventListener('mouseup', up)
+        setSplitDragging(true)
+        trackPointer(move, function () { setSplitDragging(false) })
       }
       var adjustSplit = function (delta) { setSplitPercent(function (value) { return Math.max(20, Math.min(80, value + delta)) }) }
 
@@ -1454,7 +1748,7 @@ window.__ModuleLoader__.load({
             })
           : h(
               'div',
-              { className: 'pw-body', ref: bodyRef },
+              { className: 'pw-body', ref: bodyRef, 'data-dragging': splitDragging ? '1' : undefined },
               h('div', { className: 'pw-work', style: { width: 'calc(' + splitPercent + '% - 4px)' } },
                 h('div', { className: 'pw-routebar' },
                   h('span', { className: 'pw-title' }, '页面'),
@@ -1666,9 +1960,9 @@ window.__ModuleLoader__.load({
               function ComposerShortcut(props) {
                 var actionStyle = {
                   display: 'inline-flex', alignItems: 'center', gap: 6,
-                  border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 7,
-                  padding: '6px 9px', background: 'var(--dsw-alias-bg-layer-1)',
-                  color: 'var(--dsw-alias-label-primary)', font: 'inherit',
+                  border: '1px solid var(--dsw-alias-border-l1,#dfe5ee)', borderRadius: 7,
+                  padding: '6px 9px', background: 'var(--dsw-alias-bg-layer-1,#fff)',
+                  color: 'var(--dsw-alias-label-primary,#1f2733)', font: 'inherit',
                   fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap',
                 }
                 var inputState = props.useInput(function (state) { return state })
@@ -1705,7 +1999,7 @@ window.__ModuleLoader__.load({
               function (props) {
                 var entry = (props.entries || []).find(function (item) { return item.id === NS })
                 var rowStyle = { display: 'flex', alignItems: 'center', gap: 8, minWidth: 220, padding: '4px 8px' }
-                var actionStyle = { border: 0, borderRadius: 6, padding: '6px 8px', background: 'transparent', color: 'var(--dsw-alias-label-primary)', font: 'inherit', cursor: 'pointer', textAlign: 'left' }
+                var actionStyle = { border: 0, borderRadius: 6, padding: '6px 8px', background: 'transparent', color: 'var(--dsw-alias-label-primary,#1f2733)', font: 'inherit', cursor: 'pointer', textAlign: 'left' }
                 return h('div', { style: rowStyle },
                   h('button', {
                     type: 'button',
@@ -1715,7 +2009,7 @@ window.__ModuleLoader__.load({
                   }, entry && entry.active ? '当前模式：原型工作台' : '打开原型工作台模式'),
                   entry ? h('button', {
                     type: 'button',
-                    style: Object.assign({ fontSize: 12, color: 'var(--dsw-alias-label-secondary)' }, actionStyle),
+                    style: Object.assign({ fontSize: 12, color: 'var(--dsw-alias-label-secondary,#8b95a3)' }, actionStyle),
                     onClick: function () { props.onPinnedChange(NS, !entry.pinned) },
                     title: entry.pinned ? '从 View 栏取消固定' : '固定到 View 栏，方便下次切换',
                     'aria-label': entry.pinned ? '取消固定原型工作台模式' : '固定原型工作台模式',

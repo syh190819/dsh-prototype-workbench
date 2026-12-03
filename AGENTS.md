@@ -36,7 +36,7 @@ curl -s http://127.0.0.1:<web-port>/prototype-workbench/api/health
 
 ## 当前状态
 
-- 已可用：会话 `conversation.view` 工作台、宿主原生底部 composer、右侧只读历史页签、画布左上悬浮可折叠路由树（最多 10 层）、画布/PRD 初始 50/50 且支持拖拽与键盘调宽、画布层统一接管手势（点选/框选/平移/滚轮缩放，`pointerdown` capture + `wheel passive:false`，不冒泡成宿主聊天气泡拖拽）、点选与框选都留可见选中效果（高亮框 + selector 标签、hover 框、虚线矩形）、画布点选把「元素 selector/id/data-* + 命中的 PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写进原生草稿、区域矩形选取、右侧 PRD 为 Markdown 文本域（`##` 分节 + `锚点：` 行，按标题复用章节 id）、revision 数据写入。
+- 已可用：会话 `conversation.view` 工作台、宿主原生底部 composer、右侧只读历史页签、画布左上悬浮可折叠路由树（最多 10 层）、画布/PRD 初始 50/50 且支持拖拽与键盘调宽、画布层统一接管手势（点选/框选/平移/滚轮缩放，`pointerdown` capture + `wheel passive:false`，不冒泡成宿主聊天气泡拖拽）、拖拽一律走 `trackPointer` 并给 iframe 打 `pointer-events:none`（否则指针滑进 iframe 后拖拽卡死）、点选与框选都留可见选中效果（高亮框 + selector 标签、hover 框、虚线矩形）、画布点选把「元素 selector/id/data-* + 命中的 PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写进原生草稿、区域矩形选取、右侧 PRD 按 Markdown 渲染且逐段点击就地编辑（另有「源码」切换整份文本）、revision 数据写入。
 - 数据：每个工作区一份 `.prototype-workbench/state.json`（自动新建目录；旧全局文档迁移一次）。单一事实源策略同时写进工具描述和 `systemPrompt.section`。
 - 测试：`node --test "test/*.test.js"` 覆盖文档位置、Markdown PRD 解析、HTML 片段替换、五个工具的注册与读写闭环（16 项）。
 - 限制：当前 Client 未公开 sandbox iframe 截图捕获接口，因此区域只保存坐标，不附截图；改完 `client.js` 需 Ctrl+R，改完 `index.js` 需重启 DSH。
