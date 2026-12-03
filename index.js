@@ -903,7 +903,7 @@ function registerTools(ctx) {
       const dispose = tools.register({
         name: 'update_prd',
         description:
-          'Write the authoritative PRD of a prototype route. The PRD is the single source of truth for business logic; the canvas HTML is only its visual rendering. For any interaction change call update_prd first, then update_prototype for the same route — never the other way round, and never a visual-only edit without a matching PRD clause. Use the "sections" array for a full replacement, or "content" Markdown where each "## Title" starts a section.',
+          'Write the authoritative PRD of a prototype route. The PRD is the single source of truth for business logic; the canvas HTML is only its visual rendering. For any interaction change call update_prd first, then update_prototype for the same route — never the other way round, and never a visual-only edit without a matching PRD clause. Use the "sections" array for a full replacement, or "content" Markdown where each "## Title" starts a section. Authoring rules (see the prototype-prd-authoring skill): one clause per section with exactly one testable rule, an "锚点：" selector line when the clause governs canvas elements, enumerable states plus visible feedback and an acceptance line; richtext blocks that survive the editor round-trip are headings, lists, bold/italic/inline code, blockquote, fenced code, hr and evidence images — no tables, no raw HTML, no flat single-paragraph sections.',
         parameters: {
           type: 'object',
           additionalProperties: false,
@@ -1312,7 +1312,18 @@ The PRD of a route is the only authoritative description of its business logic. 
   2. then call \`update_prototype\` to make the canvas match it.
   Two steps, never split, never reversed. A visual-only edit of behaviour is a defect.
 - When a canvas element is selected, the user message carries its selector/id/data attributes plus the matching PRD clause: treat that clause as the requirement you are editing, and keep the two in sync.
-- If you do not know the current content, call \`get_prototype_context\` instead of guessing.`
+- If you do not know the current content, call \`get_prototype_context\` instead of guessing.
+
+### How to write a PRD clause (rich text, not flat prose)
+
+Load the \`prototype-prd-authoring\` skill before authoring or reviewing PRD content; these are its hard rules:
+
+- One clause = one testable rule. A section that is a single \`##\` heading followed by a wall of text is a defect: split it until each section has exactly one rule.
+- A usable section carries: \`锚点：<css selectors>\` on its first line (so canvas selection can find it), an enumerable set of states (normal / loading / empty / error / no-permission …), the trigger, the visible feedback for each state, and an acceptance line ("how does QA prove this is right").
+- Use the rich-text blocks the editor round-trips: \`##\` sections, \`###\` subheads inside a section, \`-\` / \`1.\` lists, \`**bold**\`, inline \`code\`, \`> quote\` for constraints, fenced code for payloads/state machines, \`---\`, and \`![caption](/prototype-workbench/evidence/<name>.png)\` for region screenshots.
+- Never use tables (they do not survive the HTML↔Markdown round-trip), raw HTML, task lists, footnotes, or \`####\` as structure.
+- Keep sections under ~800 characters and the whole PRD under 20,000; a section body that is inexplicably huge (tens of thousands of characters, runs of backslashes) means the data was double-escaped — report it, do not render it.
+- Do not keep stable section ids when editing in place, do not reorder sections for cosmetics, and never rewrite the document periodically without a content change (each write bumps \`revision\`).`
 
 /**
  * Inject the single-source-of-truth contract into every agent turn. The section
