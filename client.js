@@ -127,7 +127,7 @@ window.__ModuleLoader__.load({
         'if(d.type==="marquee"){var hit=document.elementFromPoint(d.x,d.y);if(hit&&hit.nodeType===1){' +
         'parent.postMessage({__pw:1,type:"hover",selector:sel(hit),box:box(hit)},"*")}}' +
         'if(d.type==="marquee-end"&&d.x!==undefined){var el=document.elementFromPoint(d.x,d.y);' +
-        'if(el&&el.nodeType===1)parent.postMessage({__pw:1,type:"picked",selector:sel(el),' +
+        'if(el&&el.nodeType===1&&el!==document.body&&el!==document.documentElement)parent.postMessage({__pw:1,type:"picked",selector:sel(el),' +
         'tag:el.tagName.toLowerCase(),label:(el.textContent||"").trim().slice(0,90),id:el.id||"",attrs:at(el),box:box(el)},"*")}' +
         '});' +
         '})();</scr' +
@@ -370,7 +370,7 @@ window.__ModuleLoader__.load({
     var view = {
       selection: null,
       focusedPrdId: null,
-      mode: 'off',
+      mode: 'select',
       zoom: 1,
       autoFit: true,
       region: null,
@@ -574,6 +574,16 @@ window.__ModuleLoader__.load({
       '.pw-regioncard{padding:10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;line-height:1.55}' +
       '.pw-regioncoords{font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}' +
       '.pw-region-actions{position:absolute;z-index:9;display:flex;align-items:center;gap:6px;padding:6px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:8px;box-shadow:0 4px 16px rgba(15,23,42,.16);white-space:nowrap;transform-origin:top left}' +
+      '.pw-richeditor{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,#fff)}' +
+      '.pw-richeditor .ql-toolbar.ql-snow{border:0;border-bottom:1px solid var(--dsw-alias-border-l1,#dfe5ee);padding:5px 8px;background:var(--dsw-alias-bg-layer-1,#fff)}' +
+      '.pw-richeditor .ql-container.ql-snow{border:0;flex:1 1 auto;min-height:0;overflow:auto;font:13px/1.72 inherit;color:var(--dsw-alias-label-primary,#1f2733)}' +
+      '.pw-richeditor .ql-editor{padding:10px 14px;min-height:100%}' +
+      '.pw-richeditor .ql-editor h2{font-size:15px;font-weight:650;margin:10px 0 4px}' +
+      '.pw-richeditor .ql-editor h1{font-size:18px;font-weight:650;margin:10px 0 4px}' +
+      '.pw-richeditor .ql-editor pre{background:#f5f7fa;border-radius:6px;padding:8px 10px}' +
+      '.pw-mdhint-error{color:#b42318}' +
+      '.pw-selectbar{z-index:10;padding:4px 5px}' +
+      '.pw-actionlabel{max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 6px;border-radius:5px;background:rgba(43,92,255,.1);color:#2b5cff;font:10.5px/1.5 ui-monospace,Menlo,Consolas,monospace}' +
       '.pw-sectionselect{max-width:220px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:6px;padding:4px 6px;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-history{display:flex;flex-direction:column;height:100%;min-height:0}' +
       '.pw-historylog{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}' +
@@ -957,7 +967,7 @@ window.__ModuleLoader__.load({
       /**
        * Canvas-level gestures. Capture phase on the canvas keeps the host's own
        * column splitters from claiming the drag, and keeps the marquee on the
-       * workbench surface instead of inside the prototype document.
+        * workbench surface instead of inside the prototype document.
        */
       useEffect(
         function () {
@@ -967,17 +977,48 @@ window.__ModuleLoader__.load({
             return (
               target !== null &&
               target.nodeType === 1 &&
-              target.closest('.pw-region-actions, .pw-handle, .pw-objbar, .pw-routebar, .pw-tree, button, input, textarea, select, option, a') !== null
+              target.closest('.pw-region-actions, .pw-actionbar, .pw-handle, .pw-objbar, .pw-routebar, .pw-tree, button, input, textarea, select, option, a') !== null
             )
           }
-          var startMarquee = function (event) {
+          /**
+           * One press, two outcomes: a press that never moves picks the element
+           * under the cursor, a press that travels draws a region. Both start on
+           * the workbench surface, never inside the prototype document, so the
+           * frame cannot swallow the gesture.
+           */
+          var startSelect = function (event) {
             var bounds = el.getBoundingClientRect()
             var start = { x: event.clientX - bounds.left, y: event.clientY - bounds.top }
             var current = { x: start.x, y: start.y, width: 0, height: 0 }
-            setMarquee(current)
+            var moved = false
+            var cancelled = false
+            var lastProbe = 0
+            var onEscape = function (keyEvent) {
+              if (keyEvent.key === 'Escape') cancelled = true
+            }
+            var probe = function (canvasX, canvasY, kind) {
+              var pageX = canvasX / zoom - offset.x
+              var pageY = canvasY / zoom - offset.y - 26
+              if (pageX < 0 || pageY < 0 || pageX > size.width || pageY > size.height) return
+              var frame = frameRef.current
+              if (frame === null || frame.contentWindow === null) return
+              frame.contentWindow.postMessage({ __pw: 1, type: kind, x: pageX, y: pageY }, '*')
+            }
             var move = function (moveEvent) {
               var x = moveEvent.clientX - bounds.left
               var y = moveEvent.clientY - bounds.top
+              if (!moved && Math.abs(x - start.x) + Math.abs(y - start.y) > 3) {
+                moved = true
+                setDragging(true)
+              }
+              if (!moved) {
+                var hoverNow = Date.now()
+                if (hoverNow - lastProbe > 90) {
+                  lastProbe = hoverNow
+                  probe(x, y, 'marquee')
+                }
+                return
+              }
               current = {
                 x: Math.min(start.x, x),
                 y: Math.min(start.y, y),
@@ -987,9 +1028,15 @@ window.__ModuleLoader__.load({
               setMarquee(current)
             }
             var up = function () {
+              window.removeEventListener('keydown', onEscape, true)
               setMarquee(null)
               setDragging(false)
               endDragRef.current = null
+              if (cancelled) return
+              if (!moved) {
+                probe(current.x, current.y, 'marquee-end')
+                return
+              }
               if (current.width < 4 || current.height < 4) return
               var left = current.x / zoom - offset.x
               var top = current.y / zoom - offset.y - 26
@@ -1000,9 +1047,14 @@ window.__ModuleLoader__.load({
               var x1 = Math.max(0, Math.min(size.width, right))
               var y1 = Math.max(0, Math.min(size.height, bottom))
               if (x1 - x0 < 2 || y1 - y0 < 2) return
-              setView({ region: { x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) } })
+              setView({
+                region: { x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) },
+                selection: null,
+                hover: null,
+              })
             }
-            setDragging(true)
+            window.addEventListener('keydown', onEscape, true)
+            probe(start.x, start.y, 'marquee')
             endDragRef.current = trackPointer(move, up)
           }
           var onDown = function (event) {
@@ -1015,14 +1067,10 @@ window.__ModuleLoader__.load({
               return
             }
             if (isControl(event.target)) return
-            if (mode === 'region') {
+            if (event.target !== null && event.target.nodeType === 1 && event.target.classList.contains('pw-surface')) {
               event.preventDefault()
               event.stopPropagation()
-              startMarquee(event)
-              return
-            }
-            if (mode === 'pick') {
-              event.stopPropagation()
+              startSelect(event)
               return
             }
             if (event.target !== el) return
@@ -1044,11 +1092,16 @@ window.__ModuleLoader__.load({
               y: cursorY / next - (cursorY / zoom - offset.y),
             })
           }
+          var onKey = function (keyEvent) {
+            if (keyEvent.key === 'Escape' && mode !== 'off') setView({ mode: 'off', region: null, hover: null })
+          }
           el.addEventListener('pointerdown', onDown, true)
           el.addEventListener('wheel', onWheel, { passive: false })
+          window.addEventListener('keydown', onKey)
           return function () {
             el.removeEventListener('pointerdown', onDown, true)
             el.removeEventListener('wheel', onWheel)
+            window.removeEventListener('keydown', onKey)
           }
         },
         [mode, zoom, offset.x, offset.y, size.width, size.height],
@@ -1063,6 +1116,14 @@ window.__ModuleLoader__.load({
         [],
       )
 
+      var belowBar = function (box) {
+        if (box === null || box === undefined) return undefined
+        return {
+          left: (offset.x + box.left) * zoom + 'px',
+          top: (offset.y + 26 + box.top + box.height) * zoom + 8 + 'px',
+        }
+      }
+
       var hoverBox = viewState.hover !== null && viewState.hover.box ? viewState.hover.box : null
       var selectedBox = viewState.selection !== null && viewState.selection.box ? viewState.selection.box : null
 
@@ -1076,25 +1137,13 @@ window.__ModuleLoader__.load({
             'button',
             {
               className: 'pw-btn',
-              'data-primary': mode === 'pick' ? '1' : undefined,
+              'data-primary': mode === 'select' ? '1' : undefined,
               onClick: function () {
-                setView({ mode: mode === 'pick' ? 'off' : 'pick', hover: null })
+                setView({ mode: mode === 'select' ? 'off' : 'select', region: null, hover: null, selection: null })
               },
-              title: '点选：在画布上单击元素，选中后可把元素标识与 PRD 条款发给模型',
+              title: '选取：单击选中元素，按住拖拽框选区域；按 Esc 退出后可在原型里直接操作',
             },
-            mode === 'pick' ? '点选中…' : '点选元素',
-          ),
-          h(
-            'button',
-            {
-              className: 'pw-btn',
-              'data-primary': mode === 'region' ? '1' : undefined,
-              onClick: function () {
-                setView({ mode: mode === 'region' ? 'off' : 'region', region: null, hover: null })
-              },
-              title: '框选：在画布上拖拽出矩形区域，可以跨出原型边界',
-            },
-            mode === 'region' ? '框选中…' : '框选区域',
+            mode === 'select' ? '选取中' : '选取',
           ),
           h(
             'button',
@@ -1193,7 +1242,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'pw-selectlabel' }, viewState.selection.selector),
               )
             : null,
-          mode === 'region'
+          mode === 'select'
             ? h('div', { className: 'pw-surface', style: pageBox({ left: 0, top: 0, width: size.width, height: size.height }) })
             : null,
           marquee !== null
@@ -1203,12 +1252,24 @@ window.__ModuleLoader__.load({
             ? h(
                 'div',
                 {
-                  className: 'pw-region-actions',
+                  className: 'pw-region-actions pw-actionbar',
                   style: { left: (offset.x + viewState.region.x) * zoom + 'px', top: (offset.y + 26 + viewState.region.y + viewState.region.height) * zoom + 8 + 'px' },
                   onMouseDown: function (event) {
                     event.stopPropagation()
                   },
                 },
+                h(
+                  'button',
+                  {
+                    className: 'pw-btn',
+                    'data-primary': '1',
+                    onClick: function () {
+                      if (typeof props.onSendRegion === 'function') props.onSendRegion(viewState.region)
+                    },
+                    title: '把区域坐标与命中的 PRD 条款写进原生草稿（含同步更新要求）',
+                  },
+                  '发给模型',
+                ),
                 h(
                   'button',
                   {
@@ -1249,6 +1310,32 @@ window.__ModuleLoader__.load({
                 h('button', { className: 'pw-btn', onClick: function () { setView({ region: null }) } }, '取消'),
               )
             : null,
+          viewState.region === null && selectedBox !== null
+            ? h(
+                'div',
+                {
+                  className: 'pw-actionbar pw-selectbar',
+                  style: belowBar(selectedBox),
+                  onMouseDown: function (event) {
+                    event.stopPropagation()
+                  },
+                },
+                h('span', { className: 'pw-actionlabel', title: viewState.selection.selector }, viewState.selection.selector),
+                h(
+                  'button',
+                  {
+                    className: 'pw-btn',
+                    'data-primary': '1',
+                    onClick: function () {
+                      if (typeof props.onSendToModel === 'function') props.onSendToModel()
+                    },
+                    title: '把元素标识与命中的 PRD 条款写进原生草稿（含同步更新要求）',
+                  },
+                  '发给模型',
+                ),
+                h('button', { className: 'pw-btn', onClick: function () { setView({ selection: null, hover: null }) } }, '取消'),
+              )
+            : null,
           h('div', {
             className: 'pw-handle',
             title: '拖拽调整画布对象尺寸',
@@ -1271,232 +1358,388 @@ window.__ModuleLoader__.load({
      * exactly that slice, blur or ⌘/Ctrl+Enter to write it back. A 「源码」 toggle
      * exposes the whole document for bulk edits.
      */
+    /** Escape text for embedding in generated HTML. */
+    function escapeAngle(value) {
+      return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    }
+
+    /** Markdown → the HTML Quill expects. Structure only; styling comes from CSS. */
+    function markdownToEditorHtml(markdown) {
+      return markdownBlocks(markdown)
+        .map(function (block) {
+          var raw = block.raw
+          if (/^h[1-6]$/.test(block.kind)) {
+            var level = Number(block.kind.slice(1))
+            return '<h' + level + '>' + markdownInline(raw.replace(/^#{1,6}[ \t]+/, '')) + '</h' + level + '>'
+          }
+          if (block.kind === 'code') {
+            var body = raw.replace(/^\s*```[^\n]*\n?/, '').replace(/\n?\s*```\s*$/, '')
+            return '<pre>' + escapeAngle(body) + '</pre>'
+          }
+          if (block.kind === 'quote') {
+            return (
+              '<blockquote>' +
+              raw
+                .split('\n')
+                .map(function (line) {
+                  return markdownInline(line.replace(/^\s*>\s?/, ''))
+                })
+                .join('<br>') +
+              '</blockquote>'
+            )
+          }
+          if (block.kind === 'hr') return '<hr>'
+          if (block.kind === 'list') {
+            var ordered = /^\s*\d+[.)]\s/.test(raw)
+            var items = raw
+              .split('\n')
+              .map(function (line) {
+                return line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
+              })
+              .filter(function (line) {
+                return line.trim() !== ''
+              })
+            var tag = ordered ? 'ol' : 'ul'
+            return (
+              '<' + tag + '>' +
+              items.map(function (item) { return '<li>' + markdownInline(item) + '</li>' }).join('') +
+              '</' + tag + '>'
+            )
+          }
+          return '<p>' + markdownInline(raw) + '</p>'
+        })
+        .join('')
+    }
+
+    /** HTML from the editor → Markdown, keeping this plugin's Markdown dialect. */
+    var turndownService = null
+    function htmlToMarkdown(html) {
+      if (typeof window.TurndownService !== 'function') throw new Error('富文本转换器未加载')
+      if (turndownService === null) {
+        turndownService = new window.TurndownService({
+          headingStyle: 'atx',
+          hr: '---',
+          bulletListMarker: '-',
+          codeBlockStyle: 'fenced',
+          emDelimiter: '*',
+          strongDelimiter: '**',
+        })
+        turndownService.keep(['del'])
+        // Quill's code block is a stack of divs, not <pre><code>; convert it back
+        // to a fenced block so the document stays plain Markdown.
+        // A <pre> that Quill kept as-is (no inner <code>) still has to come back
+        // as a fenced block, otherwise the code text would merge into a paragraph.
+        turndownService.addRule('plainPre', {
+          filter: function (node) {
+            return node.nodeName === 'PRE' && !(node.firstChild !== null && node.firstChild.nodeName === 'CODE')
+          },
+          replacement: function (content, node) {
+            return '\n\n\`\`\`\n' + node.textContent.replace(/\n+$/, '') + '\n\`\`\`\n\n'
+          },
+        })
+        turndownService.addRule('quillCodeBlock', {
+          filter: function (node) {
+            return node.nodeName === 'DIV' && node.classList !== undefined && node.classList.contains('ql-code-block-container')
+          },
+          replacement: function (content, node) {
+            var lines = []
+            Array.prototype.forEach.call(node.querySelectorAll('.ql-code-block'), function (line) {
+              lines.push(line.textContent)
+            })
+            if (lines.length === 0) lines.push('')
+            return '\n\n\`\`\`\n' + lines.join('\n') + '\n\`\`\`\n\n'
+          },
+        })
+      }
+      var markdown = turndownService.turndown(html || '')
+      // Turndown pads list markers; this document is edited by humans, so keep
+      // one space after the bullet.
+      return markdown
+        .replace(/^(\s*)([-*+])\s{2,}/gm, '$1$2 ')
+        .replace(/^(\s*)(\d+)[.)]\s{2,}/gm, '$1$2. ')
+        .replace(/\n{3,}/g, '\n\n')
+    }
+
+    /** Load the bundled editor assets once; fall back to the CDN if absent. */
+    var vendorPromise = null
+    function loadVendor() {
+      if (vendorPromise !== null) return vendorPromise
+      var base = new URL('/prototype-workbench/vendor/', document.baseURI).href
+      var loadScript = function (url, fallback) {
+        return new Promise(function (resolve, reject) {
+          var script = document.createElement('script')
+          script.src = url
+          script.async = true
+          script.onload = function () {
+            resolve(true)
+          }
+          script.onerror = function () {
+            script.remove()
+            if (!fallback) {
+              reject(new Error('无法加载 ' + url))
+              return
+            }
+            loadScript(fallback, null).then(resolve, reject)
+          }
+          document.head.appendChild(script)
+        })
+      }
+      var link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = base + 'quill.snow.css'
+      link.onerror = function () {
+        var cdn = document.createElement('link')
+        cdn.rel = 'stylesheet'
+        cdn.href = 'https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.snow.css'
+        document.head.appendChild(cdn)
+      }
+      document.head.appendChild(link)
+      vendorPromise = loadScript(base + 'quill.js', 'https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js')
+        .then(function () {
+          return loadScript(base + 'turndown.js', 'https://cdn.jsdelivr.net/npm/turndown@7.2.0/dist/turndown.js')
+        })
+        .then(function () {
+          return { Quill: window.Quill }
+        })
+        .catch(function (error) {
+          vendorPromise = null
+          throw error
+        })
+      return vendorPromise
+    }
+
+    /** Quill wrapper: edits HTML, reports Markdown through onChange. */
+    function PrdRichEditor(props) {
+      var hostRef = useRef(null)
+      var statusPair = useState('loading')
+      var status = statusPair[0]
+      var setStatus = statusPair[1]
+      var changeRef = useRef(props.onChange)
+      changeRef.current = props.onChange
+      useEffect(
+        function () {
+          var alive = true
+          var holder = hostRef.current
+          if (holder === null) return undefined
+          loadVendor()
+            .then(function (lib) {
+              if (!alive || holder === null) return
+              var Quill = lib.Quill
+              if (typeof Quill !== 'function') {
+                setStatus('unavailable')
+                return
+              }
+              holder.innerHTML = ''
+              var quill = new Quill(holder, {
+                theme: 'snow',
+                placeholder: '用 ## 标题 写第一条规则…',
+                modules: {
+                  toolbar: [
+                    [{ header: [1, 2, 3, false] }],
+                    ['bold', 'italic', 'underline', 'strike'],
+                    [{ list: 'ordered' }, { list: 'bullet' }],
+                    ['blockquote', 'code-block'],
+                    ['link'],
+                    ['clean'],
+                  ],
+                },
+              })
+              quill.root.innerHTML = markdownToEditorHtml(props.markdown)
+              quill.on('text-change', function () {
+                if (changeRef.current) changeRef.current(quill.root.innerHTML)
+              })
+              setStatus('ready')
+            })
+            .catch(function () {
+              if (alive) setStatus('unavailable')
+            })
+          return function () {
+            alive = false
+          }
+        },
+        [],
+      )
+      return h(
+        'div',
+        { className: 'pw-richeditor' },
+        h('div', { ref: hostRef, className: 'pw-quill' }),
+        status === 'loading' ? h('div', { className: 'pw-mdhint' }, '正在载入富文本编辑器…') : null,
+        status === 'unavailable'
+          ? h('div', { className: 'pw-mdhint pw-mdhint-error' }, '富文本编辑器不可用（vendor 资源没加载到）。切到「源码」可以直接编辑 Markdown。')
+          : null,
+      )
+    }
+
     function PrdPane(props) {
       var route = props.route
-      var state = props.state
       var viewState = useStore(view)
-      var textPair = useState(null)
-      var text = textPair[0]
-      var setText = textPair[1]
+      var srcPair = useState(prdToMarkdown(route.prd))
+      var markdown = srcPair[0]
+      var setMarkdown = srcPair[1]
+      var panePair = useState('rich')
+      var pane = panePair[0]
+      var setPane = panePair[1]
       var errorPair = useState('')
       var error = errorPair[0]
       var setError = errorPair[1]
-      var panePair = useState('preview')
-      var paneMode = panePair[0]
-      var setPaneMode = panePair[1]
-      var editPair = useState(null)
-      var editing = editPair[0]
-      var setEditing = editPair[1]
+      var commitTimer = useRef(null)
+      var lastCommitted = useRef(prdToMarkdown(route.prd))
+      var source = prdToMarkdown(route.prd)
 
-      var source = useMemo(
-        function () {
-          return prdToMarkdown(route.prd)
-        },
-        [route.prd],
-      )
-      var value = text === null ? source : text
-      var blocks = useMemo(
-        function () {
-          return markdownBlocks(value)
-        },
-        [value],
-      )
-
+      // A different route, or an outside write (an agent calling update_prd),
+      // replaces the buffer; the echo of our own save must not reset the caret.
       useEffect(
         function () {
-          setText(source)
+          if (source === lastCommitted.current) return
+          lastCommitted.current = source
+          setMarkdown(source)
           setError('')
-          setEditing(null)
         },
         [route.id, source],
       )
 
       var commit = function (next) {
-        var sections
+        var text = typeof next === 'string' ? next : markdown
         try {
-          sections = parsePrdMarkdown(next, route.prd)
-        } catch (failure) {
-          setError(String(failure && failure.message ? failure.message : failure))
-          return false
+          var sections = parsePrdMarkdown(text, route.prd)
+          lastCommitted.current = prdToMarkdown(sections)
+          setError('')
+          if (typeof props.onSavePrd === 'function') props.onSavePrd(sections)
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : String(cause))
         }
-        setError('')
-        props.onSavePrd(sections)
-        return true
       }
 
-      var commitBlock = function (index, next) {
-        var block = blocks[index]
-        setEditing(null)
-        if (!block) return
-        var merged = value.slice(0, block.start) + next + value.slice(block.end)
-        setText(merged)
-        commit(merged)
+      var scheduleCommit = function (next) {
+        setMarkdown(next)
+        if (commitTimer.current !== null) clearTimeout(commitTimer.current)
+        commitTimer.current = setTimeout(function () {
+          commitTimer.current = null
+          commit(next)
+        }, 600)
       }
 
-      var notes = state.annotations.filter(function (note) {
-        return note.routeId === route.id
-      })
-      var focused = route.prd.some(function (item) { return item.id === viewState.focusedPrdId })
+      useEffect(
+        function () {
+          return function () {
+            if (commitTimer.current !== null) clearTimeout(commitTimer.current)
+          }
+        },
+        [],
+      )
+
+      var editorChange = function (html) {
+        var next
+        try {
+          next = htmlToMarkdown(html)
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : String(cause))
+          return
+        }
+        if (next === markdown) return
+        scheduleCommit(next)
+      }
+
       var addSection = function () {
-        var next = value.replace(/\s+$/, '') + '\n\n## 新章节\n\n'
-        setText(next)
+        var next = markdown.replace(/\s+$/, '')
+        next = (next === '' ? '' : next + '\n\n') + '## 新章节\n\n'
+        setMarkdown(next)
         commit(next)
       }
 
-      var blocksView =
-        blocks.length === 0
-          ? h('div', { className: 'pw-empty' }, '还没有 PRD。点「+ 章节」用 ## 标题 写第一条规则。')
-          : blocks.map(function (block, index) {
-              if (editing !== null && editing.index === index) {
-                return h('textarea', {
-                  key: 'edit-' + index,
-                  className: 'pw-mdeditor',
-                  autoFocus: true,
-                  spellCheck: false,
-                  'aria-label': '编辑这一段 Markdown',
-                  value: editing.value,
-                  onChange: function (event) {
-                    setEditing({ index: index, value: event.target.value })
-                  },
-                  onBlur: function () {
-                    commitBlock(index, editing.value)
-                  },
-                  onKeyDown: function (event) {
-                    if (event.key === 'Escape') {
-                      event.preventDefault()
-                      setEditing(null)
-                    }
-                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                      event.preventDefault()
-                      commitBlock(index, editing.value)
-                    }
-                  },
-                })
-              }
-              return h('div', {
-                key: 'block-' + index,
-                className: 'pw-mdblock pw-mdblock-' + block.kind,
-                tabIndex: 0,
-                title: '点击编辑这一段',
-                onClick: function () {
-                  setEditing({ index: index, value: block.raw })
-                },
-                onKeyDown: function (event) {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    setEditing({ index: index, value: block.raw })
-                  }
-                },
-                dangerouslySetInnerHTML: { __html: block.html },
-              })
-            })
-
-      return h(
-        'div',
-        { className: 'pw-col pw-prdpane', style: { flex: '0 0 ' + props.splitWidth, width: props.splitWidth } },
-        h(
-          'div',
-          { className: 'pw-colhead' },
-          h('span', null, 'PRD 文档'),
-          h('span', { className: 'pw-badge' }, route.prd.length + ' 节'),
-          h('span', { className: 'pw-spacer' }),
-          h(
-            'button',
-            {
-              className: 'pw-btn',
-              'data-primary': paneMode === 'preview' ? '1' : undefined,
-              title: '按 Markdown 渲染结果查看，点任意段落就地编辑',
-              onClick: function () {
-                setPaneMode('preview')
-              },
-            },
-            '预览',
-          ),
-          h(
-            'button',
-            {
-              className: 'pw-btn',
-              'data-primary': paneMode === 'source' ? '1' : undefined,
-              title: '直接编辑整份 Markdown 源码',
-              onClick: function () {
-                setPaneMode('source')
-              },
-            },
-            '源码',
-          ),
-          h('button', { className: 'pw-btn', title: '在文末追加一个二级标题', onClick: addSection }, '+ 章节'),
-          h(
-            'button',
-            {
-              className: 'pw-btn',
-              'data-primary': '1',
-              title: '保存为 PRD 章节（⌘/Ctrl + Enter）',
-              onClick: function () {
-                commit(value)
-              },
-            },
-            '保存',
-          ),
-        ),
-        error !== ''
-          ? h('div', { className: 'pw-saveerror', role: 'alert' }, error)
-          : null,
+      var regionBar =
         viewState.region !== null
           ? h(
               'div',
               { className: 'pw-mdbar' },
               h(
                 'span',
-                { className: 'pw-mdhint' },
+                { className: 'pw-mdbar-label' },
                 '已框选 x=' + viewState.region.x + ' y=' + viewState.region.y + ' ' + viewState.region.width + '×' + viewState.region.height,
               ),
               h(
                 'select',
                 {
                   className: 'pw-sectionselect',
-                  value: focused ? viewState.focusedPrdId : '',
-                  'aria-label': '区域证据要附加到的 PRD 章节',
+                  value: route.prd.some(function (item) { return item.id === viewState.focusedPrdId }) ? viewState.focusedPrdId : '',
+                  'aria-label': '选择区域证据要附加的 PRD 章节',
                   onChange: function (event) {
                     setView({ focusedPrdId: event.target.value || null })
                   },
                 },
-                h('option', { value: '' }, route.prd.length === 0 ? '请先创建 PRD 章节' : '选择章节…'),
-                route.prd.map(function (item) { return h('option', { key: item.id, value: item.id }, item.title) }),
+                h('option', { value: '' }, route.prd.length === 0 ? '请先创建 PRD 章节' : '选择需求点…'),
+                route.prd.map(function (item) {
+                  return h('option', { key: item.id, value: item.id }, item.title)
+                }),
               ),
               h(
                 'button',
                 {
                   className: 'pw-btn',
-                  disabled: !focused,
+                  disabled: !route.prd.some(function (item) { return item.id === viewState.focusedPrdId }),
                   onClick: function () {
                     var target = route.prd.find(function (item) { return item.id === viewState.focusedPrdId })
                     if (target && typeof props.onAttachRegion === 'function') props.onAttachRegion(target.id, viewState.region)
                   },
+                  title: '把坐标作为区域证据附加到所选章节',
                 },
                 '附加',
               ),
             )
-          : null,
-        paneMode === 'source'
+          : null
+
+      var notes = Array.isArray(route.annotations) ? route.annotations : []
+
+      return h(
+        'div',
+        { className: 'pw-col pw-prdpane', style: { flex: '0 0 ' + props.splitWidth } },
+        h(
+          'div',
+          { className: 'pw-colhead' },
+          h('span', { className: 'pw-coltitle' }, 'PRD'),
+          h('span', { className: 'pw-badge' }, route.prd.length + ' 节'),
+          h('span', { className: 'pw-spacer' }),
+          h(
+            'button',
+            {
+              className: 'pw-btn',
+              'data-primary': pane === 'rich' ? '1' : undefined,
+              onClick: function () { setPane('rich') },
+              title: '富文本编辑，保存时仍写成 Markdown',
+            },
+            '富文本',
+          ),
+          h(
+            'button',
+            {
+              className: 'pw-btn',
+              'data-primary': pane === 'source' ? '1' : undefined,
+              onClick: function () { setPane('source') },
+              title: '直接编辑 Markdown 源码',
+            },
+            '源码',
+          ),
+          h('button', { className: 'pw-btn', onClick: addSection, title: '在文末追加一条 ## 章节' }, '+ 章节'),
+          h('button', { className: 'pw-btn', onClick: function () { commit(markdown) }, title: '立刻保存（编辑内容也会自动保存）' }, '保存'),
+        ),
+        error !== '' ? h('div', { className: 'pw-mdhint pw-mdhint-error', role: 'alert' }, error) : null,
+        regionBar,
+        pane === 'source'
           ? h('textarea', {
               className: 'pw-md',
+              value: markdown,
               spellCheck: false,
-              'aria-label': 'PRD Markdown 源码',
-              value: value,
-              onChange: function (event) {
-                setText(event.target.value)
-              },
-              onBlur: function () {
-                if (text !== null && text !== source) commit(text)
-              },
+              onChange: function (event) { setMarkdown(event.target.value) },
+              onBlur: function (event) { commit(event.target.value) },
               onKeyDown: function (event) {
                 if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                   event.preventDefault()
-                  commit(value)
+                  commit(event.target.value)
                 }
               },
             })
-          : h('div', { className: 'pw-mdview' }, blocksView),
+          : h(PrdRichEditor, { key: route.id, markdown: markdown, onChange: editorChange }),
+        h('div', { className: 'pw-mdhint' }, '内容按「## 标题」分节保存；章节里的「锚点：」行会写进该节的锚点。'),
         notes.length > 0
           ? h(
               'div',
@@ -1509,7 +1752,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** UI List tab: every route at a glance. */
+    /** UI List tab: every route at a glance. */    /** UI List tab: every route at a glance. */
     function RouteList(props) {
       var state = props.state
       return h(
@@ -1657,6 +1900,29 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /** 把框选区域的坐标（与命中条款）作为上下文塞进原生草稿。 */
+      var sendRegionToModel = function (rect) {
+        var inputActions = props.inputActions
+        if (!inputActions || typeof inputActions.setDraft !== 'function') {
+          store.error = '当前宿主未提供原生草稿接口，无法把选中区域带入对话。'
+          emit(store)
+          return
+        }
+        var focused = route.prd.find(function (item) { return item.id === viewState.focusedPrdId })
+        var text =
+          '请按“PRD 是唯一权威”的流程处理画布上框选的这块区域：\n' +
+          '路由：' + route.path + '（' + route.width + '×' + route.height + '）\n' +
+          '视口坐标（CSS px）：x=' + rect.x + ', y=' + rect.y + ', width=' + rect.width + ', height=' + rect.height + '\n' +
+          (focused
+            ? '关联条款：【' + focused.title + '】' + focused.body + '\n'
+            : '目前没有指定关联条款；如果需要新条款，请先用 update_prd 补一条。\n') +
+          '注意：未附带截图。\n' +
+          syncRuleText()
+        inputActions.setDraft(text)
+        if (typeof props.openView === 'function') props.openView('chat', '')
+        setView({ region: null, mode: 'off' })
+      }
+
       /** 把「元素标识 + 对应 PRD 条款」作为上下文塞进原生草稿。 */
       var sendSelectionToModel = function () {
         var picked = viewState.selection
@@ -1708,17 +1974,6 @@ window.__ModuleLoader__.load({
             }),
           ),
           h('span', { className: 'pw-spacer' }),
-          viewState.selection !== null
-            ? h(
-                'button',
-                {
-                  className: 'pw-btn pw-pickchip',
-                  title: '把元素标识与对应 PRD 条款一起作为上下文发给模型',
-                  onClick: function () { sendSelectionToModel() },
-                },
-                '选中 ' + viewState.selection.selector + ' · 发给模型',
-              )
-            : null,
           h('button', { className: 'pw-btn', title: '返回原生聊天视图', onClick: function () { if (typeof props.openView === 'function') props.openView('chat', '') } }, '原生对话'),
           h('span', { className: 'pw-save-status', role: 'status', 'aria-live': 'polite', 'data-error': snapshot.error ? '1' : undefined }, snapshot.error ? '保存失败' : snapshot.saving ? '保存中…' : snapshot.saveTimerPending || snapshot.dirty ? '未保存' : snapshot.notice || '已保存'),
           snapshot.error
@@ -1775,6 +2030,8 @@ window.__ModuleLoader__.load({
                   setView({ region: null, mode: 'off' })
                 },
                 onPick: onPick,
+                onSendToModel: sendSelectionToModel,
+                onSendRegion: sendRegionToModel,
                 onSelectRoute: function (id) { mutate(function (draft) { draft.activeRouteId = id }) },
                 onAddRoute: function (parentId) {
                   var id = 'route-' + Date.now().toString(36)

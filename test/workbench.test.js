@@ -167,7 +167,11 @@ describe('host tool registration', () => {
     assert.equal(captured.sections[0].name, 'prototype-workbench:single-source')
     assert.equal(captured.sections[0].text({ agent: undefined }), '')
     assert.match(captured.sections[0].text({ agent: {} }), /update_prd/)
-    assert.equal(captured.routes.length, 1)
+    assert.equal(captured.routes.length, 2)
+    assert.deepEqual(
+      captured.routes.map((route) => route.path).sort(),
+      [`${'/prototype-workbench'}/api`, `${'/prototype-workbench'}/vendor`].sort(),
+    )
   })
 
   it('skips delegate_to_specialist when the subagent service is absent', async () => {

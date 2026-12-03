@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "revision": 15,
+  "revision": 20,
   "activeRouteId": "mobile",
   "activeTab": "demo",
   "routes": [
@@ -79,7 +79,7 @@
         {
           "id": "prd-mx6y29f0-4",
           "title": "新章节",
-          "body": "### 测试",
+          "body": "###",
           "anchors": [],
           "evidence": []
         }

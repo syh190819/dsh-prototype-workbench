@@ -1113,6 +1113,48 @@ function registerRoutes(ctx) {
       response.end(body)
     }
 
+    /**
+     * Bundled third-party assets (Quill editor, Turndown serializer). Served from
+     * this plugin's own prefix so the browser half can run a real rich-text
+     * editor with no build step and no network access.
+     */
+    const VENDOR = new Map([
+      ['quill.js', 'application/javascript; charset=utf-8'],
+      ['quill.snow.css', 'text/css; charset=utf-8'],
+      ['turndown.js', 'application/javascript; charset=utf-8'],
+    ])
+
+    scope.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: `${PREFIX}/vendor`,
+          handler: async (request, response) => {
+            const url = new URL(request.url ?? '/', 'http://localhost')
+            const file = url.pathname.startsWith(`${PREFIX}/vendor/`) ? url.pathname.slice(`${PREFIX}/vendor/`.length) : ''
+            const type = VENDOR.get(file)
+            if (type === undefined) {
+              response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+              response.end('not found')
+              return
+            }
+            try {
+              const body = await readFile(new URL(`./vendor/${file}`, import.meta.url))
+              response.writeHead(200, {
+                'content-type': type,
+                'content-length': String(body.byteLength),
+                'cache-control': 'public, max-age=86400',
+              })
+              response.end(body)
+            } catch {
+              response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
+              response.end('vendor asset unavailable')
+            }
+          },
+        }),
+      'prototype-workbench: vendor assets',
+    )
+
     scope.effect(
       () =>
         webServer.register({
