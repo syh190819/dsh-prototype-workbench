@@ -687,12 +687,13 @@ window.__ModuleLoader__.load({
       '.pw-divider{position:relative;z-index:2;flex:0 0 8px;cursor:col-resize;touch-action:none;background:transparent;outline:none}' +
       '.pw-divider:after{content:"";position:absolute;left:3px;top:0;bottom:0;width:2px;background:var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-divider:hover:after,.pw-divider:focus-visible:after{background:var(--dsw-alias-brand-primary,#2b5cff)}' +
-      '.pw-route-tree{position:absolute;z-index:10;left:10px;top:10px;width:min(300px,calc(100% - 20px));max-height:calc(100% - 20px);display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-overlay,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:10px;box-shadow:0 8px 26px rgba(15,23,42,.16);color:var(--dsw-alias-label-primary,#12161c)}' +
+      '.pw-route-tree{position:absolute;z-index:10;left:10px;top:10px;width:min(300px,calc(100% - 20px));max-height:calc(100% - 20px);display:flex;flex-direction:column;overflow:hidden;background:#fff;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:10px;box-shadow:0 8px 26px rgba(15,23,42,.16);color:var(--dsw-alias-label-primary,#12161c)}' +
       '.pw-routetree-head{display:flex;align-items:center;gap:6px;padding:7px 8px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-routetree-list{overflow:auto;min-height:0;padding:4px}' +
       '.pw-route-node{display:flex;align-items:center;gap:4px;min-height:31px;border-radius:6px;padding:2px 4px}' +
       '.pw-route-group{display:block}' +
-      '.pw-route-node:hover,.pw-route-node[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#f2f5fa)}' +
+      '.pw-route-node:hover{background:#f5f7fa}' +
+      '.pw-route-node[data-on="1"]{background:#eef3fb}' +
       '.pw-route-node-name{flex:1;min-width:0;border:0;background:transparent;color:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;cursor:pointer}' +
       '.pw-route-tree-toggle{position:absolute;z-index:10;left:10px;top:10px}' +
       '.pw-prdpane{box-sizing:border-box;min-width:0;min-height:0;border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
@@ -759,13 +760,15 @@ window.__ModuleLoader__.load({
       '.pw-route[data-on="1"]{background:var(--dsw-alias-bg-layer-2,#eef2ff);border-color:var(--dsw-alias-brand-primary,#c7d4ff)}' +
       '.pw-routename{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}' +
       '.pw-routepath{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3);margin-top:1px}' +
-      '.pw-iconbtn{padding:1px 5px;line-height:1.2}' +
+      '.pw-iconbtn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0}' +
+      '.pw-svgicon{display:block;flex:0 0 auto}' +
+      '.pw-route-del{color:#c0362c}' +
       '.pw-routetree-note{padding:6px 9px;font-size:11px;line-height:1.5;color:#8a5a00;background:#fff8e6;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
-      '.pw-route-confirm{padding:9px;font-size:11.5px;line-height:1.55;background:var(--dsw-alias-bg-layer-2,#f7f9fc);border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-route-confirm{padding:9px;font-size:11.5px;line-height:1.55;background:#fff;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-route-confirm-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}' +
       '.pw-danger{color:#fff;background:#d92d20;border-color:#d92d20}' +
       '.pw-danger:hover{background:#b42318}' +
-      '.pw-route-del:hover{color:#d92d20}' +
+      '.pw-route-del:hover{background:#fdeceb;color:#b42318}' +
       '.pw-size{display:flex;align-items:center;gap:4px;margin-top:5px}' +
       '.pw-num{width:56px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);background:var(--dsw-alias-bg-layer-1,#fff);color:inherit;border-radius:6px;padding:2px 5px;font-size:11.5px;font-family:inherit;font-variant-numeric:tabular-nums}' +
       '.pw-x{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
@@ -919,6 +922,26 @@ window.__ModuleLoader__.load({
           title: '展开页面路由树',
         }, '☷ 页面路由 · ' + (active ? active.name : '选择页面') + ' ▾')
       }
+      var svgIcon = function (name) {
+        var paths = {
+          plus: 'M8 3.2v9.6M3.2 8h9.6',
+          trash: 'M3.6 5h8.8M6.5 5V3.6h3V5M5.2 5l.5 7.2h4.6L10.8 5M6.7 7.4v3M9.3 7.4v3',
+          'chevron-up': 'M4.2 10.2 8 6.4l3.8 3.8',
+        }
+        return h('svg', {
+          className: 'pw-svgicon',
+          viewBox: '0 0 16 16',
+          width: 14,
+          height: 14,
+          'aria-hidden': 'true',
+          focusable: 'false',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.6,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }, h('path', { d: paths[name] }))
+      }
       var renderNode = function (route, depth) {
         var children = byParent.get(route.id) || []
         var hasChildren = children.length > 0
@@ -959,7 +982,7 @@ window.__ModuleLoader__.load({
               title: depth >= 10 ? '已达最大层级（10 层）' : '在此页面下新建子页面',
               'aria-label': '新建子页面：' + route.name,
               onClick: function () { requestChild(route, depth) },
-            }, '＋'),
+            }, svgIcon('plus')),
             h('button', {
               className: 'pw-btn pw-iconbtn pw-route-del',
               title: '删除此页面' + (countDescendants(route.id) > 0 ? '（含其子页面）' : ''),
@@ -968,7 +991,7 @@ window.__ModuleLoader__.load({
                 event.stopPropagation()
                 setPendingDelete({ id: route.id, name: route.name, children: countDescendants(route.id) })
               },
-            }, '🗑'),
+            }, svgIcon('trash')),
           ),
           h('div', { className: 'pw-routepath', style: { paddingLeft: (depth * 15 + 31) + 'px' } }, route.path),
           hasChildren && isExpanded ? h('div', { role: 'group' }, children.map(function (child) { return renderNode(child, depth + 1) })) : null,
@@ -978,8 +1001,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'pw-routetree-head', role: 'presentation' },
           h('strong', null, '页面路由'),
           h('span', { className: 'pw-spacer' }),
-          h('button', { className: 'pw-btn pw-iconbtn', tabIndex: -1, onClick: function () { addChild(null) }, title: '新建根页面', 'aria-label': '新建根页面' }, '＋'),
-          h('button', { className: 'pw-btn pw-iconbtn', tabIndex: -1, 'aria-expanded': 'true', onClick: function () { setOpen(false) }, title: '收起页面路由（也可点画布空白处）', 'aria-label': '收起页面路由树' }, '✕'),
+          h('button', { className: 'pw-btn pw-iconbtn', tabIndex: -1, onClick: function () { addChild(null) }, title: '新建根页面', 'aria-label': '新建根页面' }, svgIcon('plus')),
+          h('button', { className: 'pw-btn pw-iconbtn', tabIndex: -1, 'aria-expanded': 'true', onClick: function () { setOpen(false) }, title: '收起页面路由（也可点画布空白处）', 'aria-label': '收起页面路由树' }, svgIcon('chevron-up')),
         ),
         notice ? h('div', { className: 'pw-routetree-note', role: 'status' }, notice) : null,
         pendingDelete
