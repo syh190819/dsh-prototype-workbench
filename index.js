@@ -1323,7 +1323,11 @@ Load the \`prototype-prd-authoring\` skill before authoring or reviewing PRD con
 - Use the rich-text blocks the editor round-trips: \`##\` sections, \`###\` subheads inside a section, \`-\` / \`1.\` lists, \`**bold**\`, inline \`code\`, \`> quote\` for constraints, fenced code for payloads/state machines, \`---\`, and \`![caption](/prototype-workbench/evidence/<name>.png)\` for region screenshots.
 - Never use tables (they do not survive the HTML↔Markdown round-trip), raw HTML, task lists, footnotes, or \`####\` as structure.
 - Keep sections under ~800 characters and the whole PRD under 20,000; a section body that is inexplicably huge (tens of thousands of characters, runs of backslashes) means the data was double-escaped — report it, do not render it.
-- Do not keep stable section ids when editing in place, do not reorder sections for cosmetics, and never rewrite the document periodically without a content change (each write bumps \`revision\`).`
+- Do not keep stable section ids when editing in place, do not reorder sections for cosmetics, and never rewrite the document periodically without a content change (each write bumps \`revision\`).
+
+### What a route PRD must cover
+
+Documenting element styles alone is not a PRD. Every route PRD must cover ten families, and five of them are mandatory regardless of which template the team uses: **business scenario** (who, when, why, frequency, explicit non-goals), **navigation and flow** (entry source with params, exits, back behaviour and state retention), **events and states** (per element: trigger → in-progress → success → failure, plus page-level states normal/loading/empty/partial-failure/no-permission/offline/read-only), **data and validation** (field source, format, rule, verbatim error copy), and **acceptance criteria** (each line judgeable by QA). Also expected, trimmed when not applicable: page structure with rationale, exceptions and edge cases (slow request, double submit, extremes, privilege boundary), telemetry and metrics, non-functional budgets, and an open-questions section that admits what is undecided. The canonical layout lives in \`templates/prd-template.md\`; a team may replace that template, but those five families must survive the swap.`
 
 /**
  * Inject the single-source-of-truth contract into every agent turn. The section

@@ -428,11 +428,15 @@ window.__ModuleLoader__.load({
       listeners: new Set(),
     }
 
-    /** Selection is interaction state, deliberately not persisted. */
+    /**
+     * Selection is interaction state, deliberately not persisted. Gestures start
+     * disarmed (`off`): the prototype must be clickable on entry, and picking is
+     * an explicit mode the user turns on from the toolbar.
+     */
     var view = {
       selection: null,
       focusedPrdId: null,
-      mode: 'select',
+      mode: 'off',
       zoom: 1,
       autoFit: true,
       region: null,
@@ -603,7 +607,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------ styles
 
     var CSS =
-      '.pw-root{position:relative;display:flex;flex-direction:column;height:100%;max-height:100%;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#12161c);font-size:13px}' +
+      '.pw-root{position:relative;z-index:1;display:flex;flex-direction:column;height:100%;max-height:100%;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#12161c);font-size:13px}' +
       '.pw-head{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-title{font-weight:600;font-size:13px;letter-spacing:.01em}' +
       '.pw-tabs{display:flex;gap:2px;margin-left:6px}' +
@@ -638,6 +642,7 @@ window.__ModuleLoader__.load({
       '.pw-region-actions{position:absolute;z-index:9;display:flex;align-items:center;gap:6px;padding:6px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:8px;box-shadow:0 4px 16px rgba(15,23,42,.16);white-space:nowrap;transform-origin:top left}' +
       '.pw-richeditor{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-richeditor .ql-toolbar.ql-snow{border:0;border-bottom:1px solid var(--dsw-alias-border-l1,#dfe5ee);padding:5px 8px;background:var(--dsw-alias-bg-layer-1,#fff)}' +
+      '.pw-quill{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}' +
       '.pw-richeditor .ql-container.ql-snow{border:0;flex:1 1 auto;min-height:0;overflow:auto;font:13px/1.72 inherit;color:var(--dsw-alias-label-primary,#1f2733)}' +
       '.pw-richeditor .ql-editor{padding:10px 14px;min-height:100%}' +
       '.pw-richeditor .ql-editor h2{font-size:15px;font-weight:650;margin:10px 0 4px}' +
@@ -660,6 +665,7 @@ window.__ModuleLoader__.load({
       '.pw-historylog{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}' +
       '.pw-col{min-width:0;display:flex;flex-direction:column;min-height:0}' +
       '.pw-col+.pw-col{border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-prdroute{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;border-radius:5px;background:var(--dsw-alias-bg-layer-2,#f2f5fa);color:var(--dsw-alias-label-secondary,#5a6472);font-weight:600;letter-spacing:0;text-transform:none}' +
       '.pw-colhead{display:flex;align-items:center;gap:6px;padding:8px 10px;font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dsw-alias-label-secondary,#8b95a3);border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-scroll{flex:1 1 auto;overflow:auto;min-height:0}' +
       '.pw-md{flex:1 1 auto;min-height:0;width:100%;box-sizing:border-box;border:0;outline:none;resize:none;padding:10px 12px;background:transparent;color:var(--dsw-alias-label-primary,#1f2733);font:12px/1.7 ui-monospace,Menlo,Consolas,monospace;tab-size:2}' +
@@ -697,6 +703,7 @@ window.__ModuleLoader__.load({
       '.pw-canvas{position:relative;flex:1 1 auto;min-height:200px;overflow:hidden;background:var(--dsw-alias-bg-base,#f1f3f7);background-image:radial-gradient(circle at 1px 1px, rgba(120,132,150,.22) 1px, transparent 0);background-size:16px 16px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}' +
       '.pw-canvas[data-mode="region"]{cursor:crosshair}' +
       '.pw-canvas[data-mode="pick"]{cursor:cell}' +
+      '.pw-canvas[data-mode="off"]{cursor:default}' +
         '.pw-canvas[data-dragging="1"]{cursor:grabbing}' +
         '.pw-canvas[data-dragging="1"] .pw-frame,.pw-body[data-dragging="1"] .pw-frame{pointer-events:none}' +
       '.pw-canvas[data-panning="1"]{cursor:grabbing}' +
@@ -1704,6 +1711,17 @@ window.__ModuleLoader__.load({
       var setStatus = statusPair[1]
       var changeRef = useRef(props.onChange)
       changeRef.current = props.onChange
+      /** The live Quill instance; null until the vendor bundle resolves. */
+      var quillRef = useRef(null)
+      /**
+       * Markdown the editor currently displays. While the user types the editor
+       * is the source of truth, so the incoming prop is compared against this
+       * (never against itself) before it is allowed to replace the document.
+       */
+      var shownRef = useRef(typeof props.markdown === 'string' ? props.markdown : '')
+      /** Freshest prop value, readable from the async vendor loader. */
+      var incomingRef = useRef(shownRef.current)
+      incomingRef.current = typeof props.markdown === 'string' ? props.markdown : ''
       useEffect(
         function () {
           var alive = true
@@ -1732,9 +1750,22 @@ window.__ModuleLoader__.load({
                   ],
                 },
               })
-              quill.root.innerHTML = markdownToEditorHtml(props.markdown)
+              quillRef.current = quill
+              // Seed from the freshest prop, not the one captured when the
+              // loader started: the pane may have been handed a new document.
+              var initial = incomingRef.current
+              quill.root.innerHTML = markdownToEditorHtml(initial)
+              shownRef.current = initial
               quill.on('text-change', function () {
-                if (changeRef.current) changeRef.current(quill.root.innerHTML)
+                var html = quill.root.innerHTML
+                var next = null
+                try {
+                  next = htmlToMarkdown(html)
+                } catch (error) {
+                  next = null
+                }
+                if (typeof next === 'string') shownRef.current = next
+                if (changeRef.current) changeRef.current(html, typeof next === 'string' ? next : undefined)
               })
               setStatus('ready')
             })
@@ -1743,10 +1774,32 @@ window.__ModuleLoader__.load({
             })
           return function () {
             alive = false
+            quillRef.current = null
           }
         },
         [],
       )
+      // A different document must replace what the editor shows: the pane is
+      // remounted per route, an external write lands through the 2s poll, and a
+      // flushed draft is canonicalised. Comparing with shownRef keeps the echo
+      // of the user's own typing from rewriting the editor under the caret.
+      useEffect(
+        function () {
+          var quill = quillRef.current
+          if (quill === null) return
+          var next = typeof props.markdown === 'string' ? props.markdown : ''
+          if (next === shownRef.current) return
+          shownRef.current = next
+          var html = markdownToEditorHtml(next)
+          try {
+            quill.setContents(quill.clipboard.convert({ html: html, text: '' }), 'silent')
+          } catch (error) {
+            quill.root.innerHTML = html
+          }
+        },
+        [props.markdown],
+      )
+
       return h(
         'div',
         { className: 'pw-richeditor' },
@@ -1773,6 +1826,15 @@ window.__ModuleLoader__.load({
       var commitTimer = useRef(null)
       var lastCommitted = useRef(prdToMarkdown(route.prd))
       var source = prdToMarkdown(route.prd)
+      /**
+       * Newest buffer plus the route it belongs to. The pane is keyed by route
+       * id, so switching routes unmounts it; this is what the cleanup flushes
+       * while a draft is still inside the 600ms debounce window.
+       */
+      var draftRef = useRef(null)
+      draftRef.current = { route: route, markdown: markdown }
+      var saveRef = useRef(props.onSavePrd)
+      saveRef.current = props.onSavePrd
 
       // A different route, or an outside write (an agent calling update_prd),
       // replaces the buffer; the echo of our own save must not reset the caret.
@@ -1784,6 +1846,35 @@ window.__ModuleLoader__.load({
           setError('')
         },
         [route.id, source],
+      )
+
+      // Route switching unmounts this pane (key = route.id). Never drop what the
+      // user typed but did not save: write it back to the document it belongs to
+      // before the next pane takes over. A buffer that cannot be split into
+      // sections is left alone - the pane already showed that error while typing.
+      useEffect(
+        function () {
+          return function () {
+            if (commitTimer.current !== null) {
+              clearTimeout(commitTimer.current)
+              commitTimer.current = null
+            }
+            var draft = draftRef.current
+            if (draft === null) return
+            if (draft.markdown === lastCommitted.current) return
+            var sections
+            try {
+              sections = parsePrdMarkdown(draft.markdown, draft.route.prd)
+            } catch (cause) {
+              return
+            }
+            var canonical = prdToMarkdown(sections)
+            if (canonical === lastCommitted.current) return
+            lastCommitted.current = canonical
+            if (typeof saveRef.current === 'function') saveRef.current(draft.route.id, sections)
+          }
+        },
+        [],
       )
 
       var commit = function (next) {
@@ -1885,6 +1976,7 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'pw-colhead' },
           h('span', { className: 'pw-coltitle' }, 'PRD'),
+          h('span', { className: 'pw-prdroute', title: route.path || '' }, route.name || route.id),
           h('span', { className: 'pw-badge' }, route.prd.length + ' 节'),
           h('span', { className: 'pw-spacer' }),
           h(
@@ -2001,6 +2093,45 @@ window.__ModuleLoader__.load({
     }
 
     /** The split canvas/PRD workbench page. */
+    /**
+     * The Conversation shell absolutely positions two `.widthHandle` strips
+     * (cursor:col-resize, z-index:0) across the whole conversation body, so
+     * they land on this view and a press there starts the shell column
+     * resize instead of our gesture. The z-index above makes our surface the
+     * target; this shield is the guard for when stacking does not apply: it
+     * claims such a press inside our box before the shell handle sees it, and
+     * keeps every gesture from bubbling out to shell-level listeners.
+     */
+    function installGestureShield(rootEl) {
+      if (rootEl === null) return function () {}
+      var claim = function (event) {
+        var target = event.target
+        if (target === null || target.nodeType !== 1 || typeof target.closest !== 'function') return
+        if (target.closest('[data-width-handle]') === null) return
+        var box = rootEl.getBoundingClientRect()
+        if (event.clientX < box.left || event.clientX > box.right) return
+        if (event.clientY < box.top || event.clientY > box.bottom) return
+        event.stopPropagation()
+        if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
+        event.preventDefault()
+      }
+      var contain = function (event) {
+        event.stopPropagation()
+      }
+      document.addEventListener('pointerdown', claim, true)
+      document.addEventListener('mousedown', claim, true)
+      rootEl.addEventListener('pointerdown', contain)
+      rootEl.addEventListener('mousedown', contain)
+      rootEl.addEventListener('touchstart', contain, { passive: true })
+      return function () {
+        document.removeEventListener('pointerdown', claim, true)
+        document.removeEventListener('mousedown', claim, true)
+        rootEl.removeEventListener('pointerdown', contain)
+        rootEl.removeEventListener('mousedown', contain)
+        rootEl.removeEventListener('touchstart', contain)
+      }
+    }
+
     function WorkbenchPage(props) {
       installStyle()
       if (props !== null && props !== undefined && typeof props.sessionId === 'string' && props.sessionId !== '') currentSessionId = props.sessionId
@@ -2013,6 +2144,7 @@ window.__ModuleLoader__.load({
       var splitPercent = splitPair[0]
       var setSplitPercent = splitPair[1]
       var bodyRef = useRef(null)
+      var rootRef = useRef(null)
       var splitDragPair = useState(false)
       var splitDragging = splitDragPair[0]
       var setSplitDragging = splitDragPair[1]
@@ -2028,6 +2160,9 @@ window.__ModuleLoader__.load({
       useEffect(function () {
         var timer = setInterval(refreshState, 2000)
         return function () { clearInterval(timer) }
+      }, [])
+      useEffect(function () {
+        return installGestureShield(rootRef.current)
       }, [])
 
       var state = snapshot.state
@@ -2132,7 +2267,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'pw-root' },
+        { ref: rootRef, className: 'pw-root' },
         h(
           'div',
           { className: 'pw-head' },
@@ -2264,6 +2399,7 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'pw-divider', role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': '调整画布与需求文档宽度', 'aria-valuemin': 20, 'aria-valuemax': 80, 'aria-valuenow': Math.round(splitPercent), onMouseDown: startSplitDrag, onKeyDown: function (event) { if (event.key === 'ArrowLeft') adjustSplit(-2); if (event.key === 'ArrowRight') adjustSplit(2) } }),
               h(PrdPane, {
+                key: route.id,
                 splitWidth: 'calc(' + (100 - splitPercent) + '% - 4px)',
                 state: state,
                 route: route,
@@ -2286,11 +2422,16 @@ window.__ModuleLoader__.load({
                     })
                   })
                 },
-                onSavePrd: function (sections) {
+                onSavePrd: function (routeId, sections) {
+                  // A draft flushed on unmount names the route it was typed in, which may
+                  // no longer be the active one; fall back to this render's route.
+                  var targetId = typeof routeId === 'string' && routeId !== '' ? routeId : route.id
+                  var body = Array.isArray(sections) ? sections : routeId
+                  if (!Array.isArray(body)) return
                   mutate(function (draft) {
                     draft.routes.forEach(function (item) {
-                      if (item.id !== route.id) return
-                      item.prd = sections
+                      if (item.id !== targetId) return
+                      item.prd = body
                     })
                   })
                 },
