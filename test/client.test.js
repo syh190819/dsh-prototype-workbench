@@ -295,19 +295,25 @@ test('P2-16: animations respect prefers-reduced-motion', () => {
   assert.ok(SOURCE.includes('@media (prefers-reduced-motion: reduce){.pw-act-spin,.pw-act-label{animation:none !important}}'))
 })
 
-test('P2-19: PRD headings and anchor tokens post focus into the frame', () => {
-  assert.ok(SOURCE.includes('frame.contentWindow.postMessage({ __pw: 1, type: \'focus\', selector: selector }, \'*\')'))
-  // The affordances live inside the document, not in a separate chip bar.
+test('P2-19: clause bindings live in the rail, never on a heading click', () => {
+  assert.ok(SOURCE.includes("frame.contentWindow.postMessage({ __pw: 1, type: 'focus', selector: selector }, '*')"))
+  // One explicit surface: the rail lists every clause and its selectors.
   assert.ok(!SOURCE.includes("className: 'pw-anchorbar'"))
-  assert.ok(!SOURCE.includes('anchorChips'))
-  assert.ok(SOURCE.includes('function anchorSelectorAt(text, offset)'))
-  assert.ok(SOURCE.includes('function caretOffsetInBlock(block, event)'))
-  assert.ok(SOURCE.includes("quill.root.addEventListener('click'"))
-  assert.ok(SOURCE.includes("target.closest('h1,h2,h3,h4,h5,h6')"))
-  assert.ok(SOURCE.includes("if (markedBlock !== null) markedBlock.classList.add('pw-focusable')"))
-  assert.ok(SOURCE.includes('onFocusAnchor: focusFrame'))
-  assert.ok(SOURCE.includes('onFocusSection: focusSection'))
-  assert.ok(SOURCE.includes('focusFrame(section.anchors[0])'))
+  assert.ok(SOURCE.includes('function PrdLinkRail(props)'))
+  assert.ok(SOURCE.includes("'aria-label': '章节与画布元素的绑定'"))
+  assert.ok(SOURCE.includes("onLink({ sectionId: section.id, selectors: [selector], mode: 'remove' })"))
+  assert.ok(SOURCE.includes("onLink({ sectionId: section.id, selectors: [selectedSelector], mode: 'add' })"))
+  assert.ok(SOURCE.includes('onClick: function () { focusFrame(selector) }'))
+  // The editor must not interpret a click on a heading or an anchor line: that
+  // was the bug where every h2 seemed to be a link to somewhere invisible.
+  assert.ok(!SOURCE.includes("quill.root.addEventListener('click'"))
+  assert.ok(!SOURCE.includes("target.closest('h1,h2,h3,h4,h5,h6')"))
+  assert.ok(!SOURCE.includes('onFocusAnchor: focusFrame'))
+  assert.ok(!SOURCE.includes('onFocusSection: focusSection'))
+  // Anchors are structure: hidden from the text, re-attached by title on save.
+  assert.ok(SOURCE.includes('function stripAnchorLines(markdown)'))
+  assert.ok(SOURCE.includes('function mergeAnchors(sections, previous)'))
+  assert.ok(SOURCE.includes('mergeAnchors(parsePrdMarkdown(text, route.prd), route.prd)'))
 })
 
 test('P2-19: anchor tokens split on the document separators', () => {

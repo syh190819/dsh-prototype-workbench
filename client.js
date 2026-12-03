@@ -764,6 +764,21 @@ window.__ModuleLoader__.load({
       '.pw-regioncard{padding:10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;line-height:1.55}' +
       '.pw-regioncoords{font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}' +
       '.pw-region-actions{position:absolute;z-index:9;display:flex;align-items:center;gap:6px;padding:6px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:8px;box-shadow:0 4px 16px rgba(15,23,42,.16);white-space:nowrap;transform-origin:top left}' +
+      '.pw-linkrail{flex:0 0 auto;max-height:172px;overflow:auto;padding:6px 10px;background:#fbfcfe;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-linkrailhead{display:flex;align-items:center;gap:6px;padding-bottom:5px;font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-linkrailtitle{font-weight:600;font-size:11.5px;color:var(--dsw-alias-label-primary,#1f2733)}' +
+      '.pw-linkrailhint{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-linkrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;row-gap:4px;min-height:26px;padding:2px;border-radius:6px}' +
+      '.pw-linkrow[data-focused="1"]{background:#eef3fb}' +
+      '.pw-linktitle{flex:0 1 132px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--dsw-alias-label-primary,#1f2733)}' +
+      '.pw-linkempty{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-linkchip{display:inline-flex;align-items:center;border:1px solid #c9d8f5;background:#eef3fb;border-radius:5px;overflow:hidden}' +
+      '.pw-linkchip-label{border:0;background:transparent;cursor:pointer;font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:#2b5cff;padding:3px 5px}' +
+      '.pw-linkchip-label:hover{text-decoration:underline}' +
+      '.pw-linkchip-x{border:0;border-left:1px solid #c9d8f5;background:transparent;cursor:pointer;color:#8b95a3;font-size:11px;padding:2px 5px}' +
+      '.pw-linkchip-x:hover{color:#c0362c;background:#fdf0ef}' +
+      '.pw-linkadd{margin-left:auto;flex:0 0 auto;border:1px dashed #c9d8f5;background:transparent;color:#2b5cff;border-radius:5px;font-size:11px;padding:2px 6px;cursor:pointer}' +
+      '.pw-linkadd:disabled{color:#b6c0d4;border-color:#e6eaf1;cursor:not-allowed}' +
       '.pw-richeditor{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-richeditor .ql-toolbar.ql-snow{border:0;border-bottom:1px solid var(--dsw-alias-border-l1,#dfe5ee);padding:5px 8px;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-quill{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}' +
@@ -2126,6 +2141,44 @@ window.__ModuleLoader__.load({
     }
 
     /** Quill wrapper: edits HTML, reports Markdown through onChange. */
+    /**
+     * Drop the 「锚点：」 lines from a Markdown body. The editor shows rules, not
+     * plumbing; the selectors are rendered as chips in the link rail instead.
+     * @param {string} markdown - document text.
+     * @returns {string} text without anchor lines.
+     */
+    function stripAnchorLines(markdown) {
+      if (typeof markdown !== 'string') return ''
+      return markdown
+        .split('\n')
+        .filter(function (line) { return !/^[ \t]*锚点[：:]/.test(line) })
+        .join('\n')
+    }
+
+    /**
+     * Put the saved bindings back onto freshly parsed sections. Matching is by
+     * title, because the Markdown file is the only source of truth: a clause
+     * renamed in the editor is a new clause and starts unbound.
+     * @param {object[]} sections - sections parsed from the edited text.
+     * @param {object[]} previous - sections as last saved.
+     * @returns {object[]} sections carrying their anchors.
+     */
+    function mergeAnchors(sections, previous) {
+      if (!Array.isArray(sections)) return []
+      var saved = Array.isArray(previous) ? previous : []
+      return sections.map(function (section) {
+        var match = null
+        for (var i = 0; i < saved.length; i += 1) {
+          if (saved[i] !== null && typeof saved[i] === 'object' && saved[i].title === section.title) {
+            match = saved[i]
+            break
+          }
+        }
+        var anchors = match !== null && Array.isArray(match.anchors) ? match.anchors.slice() : []
+        return Object.assign({}, section, { anchors: anchors })
+      })
+    }
+
     /** Which selector does a click inside an 「锚点：」 line point at? */
     function anchorSelectorAt(text, offset) {
       var match = /^[ \t]*锚点[：:][ \t]*(.+)$/.exec(text)
@@ -2241,48 +2294,6 @@ window.__ModuleLoader__.load({
                 if (typeof next === 'string') shownRef.current = next
                 if (changeRef.current) changeRef.current(html, typeof next === 'string' ? next : undefined)
               })
-              var focusAnchorRef = function (selector) {
-                if (typeof propsOnFocusAnchor.current === 'function') propsOnFocusAnchor.current(selector)
-              }
-              var focusSectionRef = function (title) {
-                if (typeof propsOnFocusSection.current === 'function') propsOnFocusSection.current(title)
-              }
-              quill.root.addEventListener('click', function (event) {
-                var target = event.target
-                if (target === null || typeof target.closest !== 'function') return
-                var heading = target.closest('h1,h2,h3,h4,h5,h6')
-                if (heading !== null && quill.root.contains(heading)) {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  focusSectionRef((heading.textContent || '').trim())
-                  return
-                }
-                var block = target.closest('p')
-                if (block === null || !quill.root.contains(block)) return
-                var selector = anchorSelectorAt(block.textContent || '', caretOffsetInBlock(block, event))
-                if (selector === null) return
-                event.preventDefault()
-                event.stopPropagation()
-                focusAnchorRef(selector)
-              })
-              var markedBlock = null
-              quill.root.addEventListener('mouseover', function (event) {
-                var node = event.target
-                var next = null
-                if (node !== null && typeof node.closest === 'function') {
-                  var hoverHeading = node.closest('h1,h2,h3,h4,h5,h6')
-                  if (hoverHeading !== null && quill.root.contains(hoverHeading)) {
-                    next = hoverHeading
-                  } else {
-                    var hoverBlock = node.closest('p')
-                    if (hoverBlock !== null && /^[ \t]*锚点[：:]/.test(hoverBlock.textContent || '')) next = hoverBlock
-                  }
-                }
-                if (markedBlock === next) return
-                if (markedBlock !== null) markedBlock.classList.remove('pw-focusable')
-                markedBlock = next
-                if (markedBlock !== null) markedBlock.classList.add('pw-focusable')
-              })
               setStatus('ready')
             })
             .catch(function () {
@@ -2327,10 +2338,97 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * The only visible place where a PRD clause and canvas elements meet. A
+     * clause with no chip is unbound; clicking a chip highlights the element,
+     * the × unbinds it, and "绑定选中" writes the current canvas selection in.
+     */
+    function PrdLinkRail(props) {
+      var route = props.route
+      var selection = props.selection
+      var selectedSelector = selection !== null && selection !== undefined && typeof selection.selector === 'string' ? selection.selector : ''
+      var sections = Array.isArray(route.prd) ? route.prd : []
+      return h(
+        'div',
+        { className: 'pw-linkrail', role: 'group', 'aria-label': '章节与画布元素的绑定' },
+        h(
+          'div',
+          { className: 'pw-linkrailhead' },
+          h('span', { className: 'pw-linkrailtitle' }, '章节与联动'),
+          h('span', { className: 'pw-spacer' }),
+          selection !== null && selection !== undefined
+            ? h('span', { className: 'pw-linkrailhint' }, '画布已选中 ' + (selectedSelector || '区域'))
+            : h('span', { className: 'pw-linkrailhint' }, '在画布上点选元素后再绑定'),
+        ),
+        sections.length === 0
+          ? h('div', { className: 'pw-linkempty' }, '还没有章节。')
+          : sections.map(function (section) {
+              var anchors = Array.isArray(section.anchors) ? section.anchors : []
+              var isTarget = props.focusedId === section.id
+              return h(
+                'div',
+                { key: section.id, className: 'pw-linkrow', 'data-focused': isTarget ? '1' : undefined },
+                h(
+                  'span',
+                  { className: 'pw-linktitle', title: section.title },
+                  section.title,
+                ),
+                anchors.length === 0
+                  ? h('span', { className: 'pw-linkempty' }, '未绑定')
+                  : anchors.map(function (selector) {
+                      return h(
+                        'span',
+                        { key: section.id + ':' + selector, className: 'pw-linkchip' },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pw-linkchip-label',
+                            title: '在画布上高亮 ' + selector,
+                            onClick: function () { focusFrame(selector) },
+                          },
+                          selector,
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pw-linkchip-x',
+                            'aria-label': '解绑 ' + selector,
+                            title: '解绑',
+                            onClick: function () {
+                              if (typeof props.onLink === 'function') props.onLink({ sectionId: section.id, selectors: [selector], mode: 'remove' })
+                            },
+                          },
+                          '×',
+                        ),
+                      )
+                    }),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pw-linkadd',
+                    disabled: selection === null || selection === undefined || selectedSelector === '',
+                    title:
+                      selectedSelector === ''
+                        ? '先在画布上点选一个元素'
+                        : '把 ' + selectedSelector + ' 绑定到「' + section.title + '」',
+                    onClick: function () {
+                      if (typeof props.onLink === 'function') props.onLink({ sectionId: section.id, selectors: [selectedSelector], mode: 'add' })
+                    },
+                  },
+                  '+ 绑定选中',
+                ),
+              )
+            }),
+      )
+    }
+
     function PrdPane(props) {
       var route = props.route
       var viewState = useStore(view)
-      var srcPair = useState(prdToMarkdown(route.prd))
+      var srcPair = useState(stripAnchorLines(prdToMarkdown(route.prd)))
       var markdown = srcPair[0]
       var setMarkdown = srcPair[1]
       var panePair = useState('rich')
@@ -2340,8 +2438,8 @@ window.__ModuleLoader__.load({
       var error = errorPair[0]
       var setError = errorPair[1]
       var commitTimer = useRef(null)
-      var lastCommitted = useRef(prdToMarkdown(route.prd))
-      var source = prdToMarkdown(route.prd)
+      var lastCommitted = useRef(stripAnchorLines(prdToMarkdown(route.prd)))
+      var source = stripAnchorLines(prdToMarkdown(route.prd))
       /**
        * Newest buffer plus the route it belongs to. The pane is keyed by route
        * id, so switching routes unmounts it; this is what the cleanup flushes
@@ -2384,10 +2482,10 @@ window.__ModuleLoader__.load({
             } catch (cause) {
               return
             }
-            var canonical = prdToMarkdown(sections)
+            var canonical = stripAnchorLines(prdToMarkdown(sections))
             if (canonical === lastCommitted.current) return
             lastCommitted.current = canonical
-            if (typeof saveRef.current === 'function') saveRef.current(draft.route.id, sections)
+            if (typeof saveRef.current === 'function') saveRef.current(draft.route.id, mergeAnchors(sections, draft.route.prd))
           }
         },
         [],
@@ -2396,8 +2494,8 @@ window.__ModuleLoader__.load({
       var commit = function (next) {
         var text = typeof next === 'string' ? next : markdown
         try {
-          var sections = parsePrdMarkdown(text, route.prd)
-          lastCommitted.current = prdToMarkdown(sections)
+          var sections = mergeAnchors(parsePrdMarkdown(text, route.prd), route.prd)
+          lastCommitted.current = stripAnchorLines(prdToMarkdown(sections))
           setError('')
           // Name the route the text came from: the pane may have been re-keyed
           // to another route while a debounce was still pending.
@@ -2489,17 +2587,6 @@ window.__ModuleLoader__.load({
       // Anchors of the document being edited, flattened into the bar above the
       // editor. Parsed from the live Markdown (not the saved route.prd) so a
       // freshly typed 「锚点：」 line already targets the new selector.
-      /** Heading click → the first anchor of that section. */
-      function focusSection(title) {
-        for (var i = 0; i < route.prd.length; i += 1) {
-          var section = route.prd[i]
-          if (section.title === title && Array.isArray(section.anchors) && section.anchors.length > 0) {
-            focusFrame(section.anchors[0])
-            return
-          }
-        }
-      }
-
       return h(
         'div',
         { className: 'pw-col pw-prdpane', style: { flex: '0 0 ' + props.splitWidth } },
@@ -2541,6 +2628,12 @@ window.__ModuleLoader__.load({
           }),
         ),
         error !== '' ? h('div', { className: 'pw-mdhint pw-mdhint-error', role: 'alert' }, error) : null,
+        h(PrdLinkRail, {
+          route: route,
+          selection: viewState.selection,
+          focusedId: viewState.focusedPrdId,
+          onLink: props.onLink,
+        }),
         regionBar,
         pane === 'source'
           ? h('textarea', {
@@ -2560,10 +2653,9 @@ window.__ModuleLoader__.load({
               key: route.id,
               markdown: markdown,
               onChange: editorChange,
-              onFocusAnchor: focusFrame,
-              onFocusSection: focusSection,
+
             }),
-        h('div', { className: 'pw-mdhint' }, '内容按「## 标题」分节保存；章节里的「锚点：」行会写进该节的锚点。'),
+        h('div', { className: 'pw-mdhint' }, '内容按「## 标题」分节保存。哪个章节对应画布上的哪些元素，改在上面的「章节与联动」里，文中的「锚点：」行只是它的落盘形式。'),
         notes.length > 0
           ? h(
               'div',
@@ -2937,6 +3029,26 @@ window.__ModuleLoader__.load({
                       })
                     })
                   })
+                },
+                onLink: function (payload) {
+                  var body = Object.assign({ route: route.id, sessionId: currentSessionId }, payload)
+                  fetch(apiUrl('link'), {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(body),
+                  })
+                    .then(function (response) {
+                      if (response.ok) return response.json()
+                      return response.json().then(
+                        function (value) { throw new Error(value && value.error ? value.error : '联动保存失败：' + response.status) },
+                        function () { throw new Error('联动保存失败：' + response.status) },
+                      )
+                    })
+                    .then(function () { refreshState() })
+                    .catch(function (error) {
+                      store.error = String(error && error.message ? error.message : error)
+                      emit(store)
+                    })
                 },
                 onSavePrd: function (routeId, sections) {
                   // Write strictly by id. A debounced save can outlive the route it

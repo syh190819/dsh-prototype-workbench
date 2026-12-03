@@ -28,7 +28,8 @@
 - **拖拽一定能结束**：所有拖拽（拖对象、拖平移、拖手柄、拖框选、拖分隔条）走同一个 `trackPointer(onMove, onEnd)` 收口——拖拽期间给画布/body 打 `data-dragging`，CSS 把原型 iframe 设为 `pointer-events:none`（否则指针滑进 iframe 后父窗口收不到 mouseup，拖拽会卡住）；结束信号除了 `pointerup/mouseup`，还包括 `pointercancel`、窗口 `blur`、页面隐藏、`Esc`。同一时刻只允许一个拖拽（重复 `pointerdown` 被忽略，新的按下会先清掉残留状态）。
 - **点选与框选（同一个「选取」开关）**：工具条只有一个「选取」按钮，点选还是框选由动作决定——按下后位移不超过 3px 算**点选**（松手时用 `elementFromPoint` 取该位置的元素，画布上留下高亮框与 selector 标签，另有更淡的 hover 框跟随）；拖动超过 3px 算**框选**（拉出虚线矩形，松手后在画布层生成区域）。两种结果都会在画布上弹出**浮层操作条**：点选条是「选择器 + 发给模型 + 取消」，框选条是「加入草稿 / 选择章节 / 附加 / 发给模型 / 取消」。`Esc` 取消当前手势并退出选取模式。
 - **需求文档**：右侧是一个**富文本编辑器**（Quill 2），标题/列表/代码块/引用都是真样式；切换「源码」可看和改整份 Markdown。编辑器里的 HTML 在每次变更后经 Turndown 转回 Markdown 再按 `## 标题` 分节解析，因此 `##` 分节、`锚点：a, b`、章节 id 复用等规则与纯文本时代完全一致——Markdown 仍是唯一落盘格式。Quill 的静态资源由 Host 的 `/prototype-workbench/vendor/*` 提供（`vendor/quill.js`、`vendor/quill.snow.css`、`vendor/turndown.js`，均为本地文件），本地加载失败时回落到 jsDelivr CDN；两者都失败则提示切到「源码」直接改 Markdown。文本域上方显示区域框选坐标、目标章节与「附加」按钮。
-- **定位入口就在文档里（不用抬头找按钮）**：编辑器里的**标题**和「**锚点：**」行自己就是链接。点标题 → 跳到该章节 `anchors[0]`；点「锚点：」行里的某个 selector → 跳到那个 selector（用 `caretRangeFromPoint` 算出点在哪个 token 上，逗号、全角逗号、顿号都是分隔符）。画布随后向 iframe 发 `{__pw:1,type:'focus',selector}`，桥内 `scrollIntoView` 并给元素加一圈 1.6 秒的高亮描边。鼠标移到可点的标题/锚点行上会变手型并浮一层浅蓝底（`.pw-focusable`）；反过来，画布点选命中某章节时，该节标题在编辑器里带 `data-active`。点击就地拦截 `preventDefault + stopPropagation`，不会改动文本，也不会触发画布手势。
+- **章节与联动**：编辑器上方是一条绑定栏，每行一个 PRD 章节：章节名 + 它管辖的 selector chip（点 chip → 画布滚到该元素并高亮 1.6 秒；点 chip 上的 × → 解绑）+「+ 绑定选中」（把画布当前点选的元素加进该章节）。**编辑器本身不再响应标题/锚点点击** —— 以前每个 `h2` 都能点，用户看不出它到底连到哪里；现在绑定关系只有这一处可见、可改。
+- **锚点是结构，不是正文**：编辑器显示的 Markdown 会滤掉 `锚点：` 行（`stripAnchorLines`），保存时按章节标题把已存的 anchors 重新贴回（`mergeAnchors`），所以`prd.md` 里那行仍然是唯一落盘形式，但正文读起来只有规则本身。改名等于新章节、从零开始绑定。
 
 ## 路由树就是页面清单
 
@@ -90,6 +91,7 @@
 单一事实源：PRD 是业务逻辑的唯一权威，画布 HTML 只是它的渲染。所以写入被拆成一对必须按顺序调用的工具，另有只读上下文工具：
 
 - `update_prd`：写权威 PRD（`sections` 整体替换，或 `content` Markdown，`## 标题` 分节、`锚点：a, b` 声明管辖的 selector）。
+- `prototype_link`：**唯一**的绑定写入口（`POST /prototype-workbench/api/link` 与工具体共用 `applyLinkEdit`）。`sectionId`/`sectionTitle` 指定条款，`selectors` 给 CSS 选择器，`mode` 为 `set`（默认）/`add`/`remove`/`clear`；选择器去空、去重、截断 200 字符、最多 20 个。客户端绑定栏调的就是这个接口，所以人和 agent 改绑定的结果完全一致。
 - `update_prototype`：写画布 HTML（完整文档，或 `html_fragment` + `selector` 只替换某元素内部）。
 - `get_prototype_context`：只读返回路由列表、视口、PRD 与 HTML。
 - `prototype_apply`：底层写入，HTML / 尺寸 / PRD / 新增路由。

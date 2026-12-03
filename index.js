@@ -1232,6 +1232,67 @@ function sectionId(title) {
 }
 
 /**
+ * Normalise a selector list coming from the browser or a model: trimmed,
+ * de-duplicated, bounded, and never empty strings (an empty anchor would look
+ * like a binding that links nowhere).
+ * @param {unknown} input - candidate selector list.
+ * @returns {string[]} clean selectors.
+ */
+function normaliseSelectors(input) {
+  if (!Array.isArray(input)) throw invalid('selectors must be an array of CSS selector strings')
+  const seen = new Set()
+  const out = []
+  for (const item of input) {
+    if (typeof item !== 'string') throw invalid('selectors must be an array of CSS selector strings')
+    const value = item.trim().slice(0, 200)
+    if (value === '' || seen.has(value)) continue
+    seen.add(value)
+    out.push(value)
+    if (out.length >= 20) break
+  }
+  return out
+}
+
+/**
+ * Point one PRD section at a set of canvas selectors. This is the only writer
+ * of `section.anchors`: the browser rail and the agent tool both land here, so
+ * "bound in the UI" and "bound by the agent" cannot drift apart.
+ * @param {object} document - workbench document (mutated in place).
+ * @param {object} args - { route?, sectionId?, sectionTitle?, selectors?, mode? }.
+ * @returns {{route: object, section: object, mode: string}} touched records.
+ */
+function applyLinkEdit(document, args) {
+  const wantedRoute = typeof args.route === 'string' && args.route !== '' ? args.route : document.activeRouteId
+  const route = document.routes.find((item) => item.id === wantedRoute)
+  if (route === undefined) throw invalid(`route not found: ${wantedRoute}`)
+  if (!Array.isArray(route.prd) || route.prd.length === 0) throw invalid(`route "${route.id}" has no PRD sections to bind`)
+  const byId = typeof args.sectionId === 'string' && args.sectionId !== ''
+  const byTitle = typeof args.sectionTitle === 'string' && args.sectionTitle !== ''
+  if (!byId && !byTitle) throw invalid('sectionId or sectionTitle is required')
+  const section = byId
+    ? route.prd.find((item) => item.id === args.sectionId)
+    : route.prd.find((item) => item.title === args.sectionTitle.trim())
+  if (section === undefined) throw invalid(`section not found: ${byId ? args.sectionId : args.sectionTitle}`)
+  const mode = args.mode === 'add' || args.mode === 'remove' || args.mode === 'clear' ? args.mode : 'set'
+  const incoming = normaliseSelectors(args.selectors === undefined ? [] : args.selectors)
+  const current = Array.isArray(section.anchors) ? section.anchors : []
+  if (mode === 'clear') section.anchors = []
+  else if (mode === 'set') section.anchors = incoming
+  else if (mode === 'add') section.anchors = [...current, ...incoming.filter((item) => !current.includes(item))].slice(0, 20)
+  else section.anchors = current.filter((item) => !incoming.includes(item))
+  return { route, section, mode }
+}
+
+/** The binding table of one route, for get_prototype_context and /api/health. */
+function linkSummary(route) {
+  return (Array.isArray(route.prd) ? route.prd : []).map((section) => ({
+    sectionId: section.id,
+    title: section.title,
+    selectors: Array.isArray(section.anchors) ? section.anchors.slice() : [],
+  }))
+}
+
+/**
  * Parse a Markdown PRD document into sections. Every `## Title` starts a
  * section; an `锚点：a, b` line (normally the first line of a section) becomes `anchors`.
  * @param {string} content - markdown text.
@@ -1671,6 +1732,76 @@ function registerTools(ctx) {
 
     scope.effect(() => {
       const dispose = tools.register({
+        name: 'prototype_link',
+        description:
+          'Bind or unbind a PRD section to canvas elements. This is the ONLY sanctioned way to change which elements a clause governs: it edits the section anchors (the "锚点：" line in prd.md) and nothing else, so a clause never drifts from the markup it describes. Use mode "set" (default) to replace the binding, "add"/"remove" to adjust one selector, "clear" to unbind. The user gets the same operation from the PRD rail, so both paths stay identical.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['selectors'],
+          properties: {
+            route: { type: 'string', description: 'Route id. Defaults to the active route.' },
+            sectionId: { type: 'string', description: 'PRD section id (from get_prototype_context). Use with or instead of sectionTitle.' },
+            sectionTitle: { type: 'string', description: 'PRD section title, when the id is not known.' },
+            selectors: { type: 'array', items: { type: 'string' }, description: 'CSS selectors of the canvas elements this clause governs. Ids (#save) and classes (.toolbar) are preferred over long descendant chains.' },
+            mode: { type: 'string', enum: ['set', 'add', 'remove', 'clear'], description: 'set (default) replaces, add/remove adjust one selector, clear unbinds everything.' },
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['ok', 'routeId', 'sectionId', 'sectionTitle', 'selectors', 'mode', 'revision', 'prdPath'],
+            properties: {
+              ok: { type: 'boolean' },
+              routeId: { type: 'string' },
+              sectionId: { type: 'string' },
+              sectionTitle: { type: 'string' },
+              selectors: { type: 'array', items: { type: 'string' } },
+              mode: { type: 'string' },
+              revision: { type: 'number' },
+              prdPath: { type: 'string' },
+            },
+          },
+          render: (_args, value) => [
+            {
+              type: 'text',
+              text:
+                value.selectors.length === 0
+                  ? `section "${value.sectionTitle}" is now unbound (no selectors). 已写入 ${value.prdPath}.`
+                  : `section "${value.sectionTitle}" now governs ${value.selectors.join(', ')} (${value.mode}). 已写入 ${value.prdPath}.`,
+            },
+          ],
+          presentationMeta: (_args, value) => ({ kind: 'prototype_link', routeId: value.routeId }),
+        },
+        isConcurrencySafe: () => false,
+        execute: async (args, exec) => {
+          exec.signal.throwIfAborted()
+          const paths = await pathsForAgent(scope, exec)
+          return serializeWrite(async () => {
+            const document = await readDocument(paths)
+            const touched = applyLinkEdit(document, args)
+            document.activeRouteId = touched.route.id
+            const saved = await persistDocument(document, document.revision, paths)
+            const storage = routeStorage(saved.routes).get(touched.route.id)
+            return {
+              ok: true,
+              routeId: touched.route.id,
+              sectionId: touched.section.id,
+              sectionTitle: touched.section.title,
+              selectors: touched.section.anchors.slice(),
+              mode: touched.mode,
+              revision: saved.revision,
+              prdPath: storage === undefined ? null : storage.prd,
+            }
+          })
+        },
+      })
+      return () => dispose()
+    }, 'prototype-workbench: prototype_link tool')
+
+    scope.effect(() => {
+      const dispose = tools.register({
         name: 'get_prototype_context',
         description:
           'Read the current prototype before editing it instead of guessing: returns the route list, the active route viewport, its complete HTML and its PRD as Markdown. Call it before update_prd / update_prototype when you do not already know the exact current content.',
@@ -1686,7 +1817,7 @@ function registerTools(ctx) {
           schema: {
             type: 'object',
             additionalProperties: false,
-            required: ['routeId', 'path', 'width', 'height', 'prd', 'routes'],
+            required: ['routeId', 'path', 'width', 'height', 'prd', 'routes', 'links'],
             properties: {
               routeId: { type: 'string' },
               path: { type: 'string' },
@@ -1695,6 +1826,7 @@ function registerTools(ctx) {
               prd: { type: 'string' },
               html: { type: 'string' },
               routes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              links: { type: 'array', items: { type: 'object', additionalProperties: true } },
             },
           },
           render: (_args, value) => [
@@ -1708,6 +1840,15 @@ function registerTools(ctx) {
                 '',
                 '## PRD',
                 value.prd,
+                '',
+                '## Element bindings (PRD section → canvas selectors)',
+                ...(value.links.length === 0
+                  ? ['- none: no section is bound to an element yet']
+                  : value.links.map((link) =>
+                      link.selectors.length === 0
+                        ? `- ${link.sectionId} ${link.title}: (unbound)`
+                        : `- ${link.sectionId} ${link.title}: ${link.selectors.join(', ')}`,
+                    )),
                 '',
                 '## HTML',
                 value.html ?? '(omitted)',
@@ -1728,6 +1869,7 @@ function registerTools(ctx) {
             width: route.width,
             height: route.height,
             prd: prdToMarkdown(route.prd),
+            links: linkSummary(route),
             ...(args.includeHtml === false ? {} : { html: route.html }),
             routes: document.routes.map((item) => ({ id: item.id, name: item.name, path: item.path, ...(item.parentRouteId ? { parentRouteId: item.parentRouteId } : {}) })),
           }
@@ -2139,6 +2281,50 @@ function registerRoutes(ctx) {
                 })
                 return
               }
+              if (path === `${PREFIX}/api/link`) {
+                if (request.method !== 'POST') {
+                  sendJson(response, 405, { error: 'method not allowed' })
+                  return
+                }
+                const payload = JSON.parse(await readBody(request))
+                const target = resolveRequestWorkspace(
+                  scope,
+                  typeof payload?.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : querySession,
+                )
+                if (target.paths === null) {
+                  sendJson(response, 409, { error: UNRESOLVED_WORKSPACE })
+                  return
+                }
+                if (!target.writable) {
+                  sendJson(response, 403, { error: 'writing requires a sessionId bound to a workspace' })
+                  return
+                }
+                const saved = await serializeWrite(async () => {
+                  const document = await readDocument(target.paths)
+                  const touched = applyLinkEdit(document, {
+                    route: payload?.route,
+                    sectionId: payload?.sectionId,
+                    sectionTitle: payload?.sectionTitle,
+                    selectors: payload?.selectors,
+                    mode: payload?.mode,
+                  })
+                  document.activeRouteId = touched.route.id
+                  const written = await persistDocument(document, document.revision, target.paths)
+                  const storage = routeStorage(written.routes).get(touched.route.id)
+                  return {
+                    ok: true,
+                    routeId: touched.route.id,
+                    sectionId: touched.section.id,
+                    sectionTitle: touched.section.title,
+                    selectors: touched.section.anchors.slice(),
+                    mode: touched.mode,
+                    revision: written.revision,
+                    prdPath: storage === undefined ? null : storage.prd,
+                  }
+                })
+                sendJson(response, 200, saved)
+                return
+              }
               if (path === `${PREFIX}/api/health`) {
                 if (request.method !== 'GET') {
                   sendJson(response, 405, { error: 'method not allowed' })
@@ -2275,5 +2461,10 @@ export const internals = {
   parsePrdMarkdown,
   replaceElementInner,
   nextRouteHtml,
+  normaliseSelectors,
+  applyLinkEdit,
+  linkSummary,
+  persistDocument,
+  applyAction,
   PROMPT_POLICY,
 }

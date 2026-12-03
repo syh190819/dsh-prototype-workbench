@@ -181,7 +181,7 @@ describe('host tool registration', () => {
     })
     apply(ctx)
 
-    assert.deepEqual([...captured.tools.keys()].sort(), ['delegate_to_specialist', 'get_prototype_context', 'prototype_apply', 'update_prd', 'update_prototype'].sort())
+    assert.deepEqual([...captured.tools.keys()].sort(), ['delegate_to_specialist', 'get_prototype_context', 'prototype_apply', 'prototype_link', 'update_prd', 'update_prototype'].sort())
     for (const definition of captured.tools.values()) {
       assert.equal(definition.output !== undefined, true, `${definition.name} must declare output`)
       assert.equal(typeof definition.output.render, 'function', `${definition.name} must render`)
@@ -201,7 +201,7 @@ describe('host tool registration', () => {
     const root = await makeRoot()
     const { ctx, captured } = fakeContext({ workingDirectory: { async ensure() { return root }, get() { return root } } })
     apply(ctx)
-    assert.deepEqual([...captured.tools.keys()].sort(), ['get_prototype_context', 'prototype_apply', 'update_prd', 'update_prototype'].sort())
+    assert.deepEqual([...captured.tools.keys()].sort(), ['get_prototype_context', 'prototype_apply', 'prototype_link', 'update_prd', 'update_prototype'].sort())
   })
 
   it('update_prd then update_prototype write the same workspace document', async () => {

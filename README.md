@@ -90,6 +90,7 @@ Host 侧注册的是不需要 shell token 的前缀路由（`ctx.inject(['webSer
 - **`update_prd`** — 写某条路由的权威 PRD。`sections` 数组整体替换；或 `content` Markdown，每个 `## 标题` 起一节、可选 `锚点：a, b` 一行声明该条款管辖的 selector。
 - **`update_prototype`** — 写某条路由的画布 HTML。`html` 传完整文档；或用 `html_fragment` + `selector`（`body` 或 `#id`）只替换该元素的内部 HTML。
 - **`get_prototype_context`** — 只读：返回路由列表、视口尺寸、该路由的 PRD（Markdown）与 HTML，让模型在改动前拿到真实现状。
+- **`prototype_link`** — 绑定/解绑：把某个 PRD 章节指到画布上的若干 selector。`sectionId`（或 `sectionTitle`）+ `selectors` + `mode`（`set`/`add`/`remove`/`clear`）。PRD 栏的「章节与联动」调的是同一个接口（`POST /prototype-workbench/api/link`），人和 agent 改出来的绑定没有区别。
 - **`prototype_apply`** — 底层写入：HTML / 视口尺寸 / PRD 章节 / 新增根路由或子路由（`parentRouteId` 指定父路由，最多嵌套 10 层）。
 - **`delegate_to_specialist`** — `specialty`（prototype / prd / annotation / size-fit）× `route_scope`（current / cross-page），把当前路由的视口尺寸、裁剪后的 HTML、PRD 章节索引和框选元素打包成 brief，经 `ctx.subagents.startActivation` 起子 Agent。该服务不存在时不注册这个工具。
 
