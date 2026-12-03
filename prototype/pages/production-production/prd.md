@@ -1,7 +1,3 @@
-## 原型截图
-
-![生产管理 首屏](/prototype-workbench/evidence/pageproduction90a883.png)
-
 ## 生产管理页的信息架构
 锚点：.page-head, .tiles, .notabs
 

@@ -862,7 +862,9 @@ window.__ModuleLoader__.load({
       '.pw-sec[data-focus="1"]{border-color:#2b5cff;box-shadow:0 0 0 2px rgba(43,92,255,.14)}' +
       '.pw-sectitle{font-size:12.5px;font-weight:600;margin-bottom:5px;display:flex;gap:6px;align-items:center}' +
       '.pw-secbody{font-size:12px;line-height:1.62;color:var(--dsw-alias-label-primary,#4a5462);white-space:pre-wrap}' +
-      '.pw-anchorbar{flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);background:var(--dsw-alias-bg-layer-1,#f8fafc);max-height:96px;overflow:auto}' +
+      '.pw-richeditor .ql-editor h1,.pw-richeditor .ql-editor h2,.pw-richeditor .ql-editor h3{cursor:pointer}' +
+      '.pw-richeditor .ql-editor h1:hover,.pw-richeditor .ql-editor h2:hover,.pw-richeditor .ql-editor h3:hover{color:var(--dsw-alias-brand-primary,#2b5cff);text-decoration:underline}' +
+      '.pw-richeditor .ql-editor .pw-focusable{cursor:pointer;background:rgba(43,92,255,.07);border-radius:4px}' +
       '.pw-chip{display:inline-flex;align-items:center;max-width:100%;border:1px solid transparent;border-radius:11px;padding:3px 9px;font-size:13px;line-height:1.3;color:var(--dsw-alias-label-secondary,#5f6b7a);background:var(--dsw-alias-bg-base,#fff);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
       '.pw-chip:hover,.pw-chip:focus-visible{background:#f2f6ff;color:#2b5cff;outline:none}' +
       '.pw-chip[data-active="1"]{border-color:#2b5cff;color:#2b5cff;background:#f2f6ff}' +
@@ -2108,6 +2110,54 @@ window.__ModuleLoader__.load({
     }
 
     /** Quill wrapper: edits HTML, reports Markdown through onChange. */
+    /** Which selector does a click inside an 「锚点：」 line point at? */
+    function anchorSelectorAt(text, offset) {
+      var match = /^[ \t]*锚点[：:][ \t]*(.+)$/.exec(text)
+      if (match === null) return null
+      var start = text.indexOf(match[1])
+      var tokens = []
+      var re = /[^,，、]+/g
+      var hit = null
+      while ((hit = re.exec(match[1])) !== null) {
+        var value = hit[0].trim()
+        if (value === '') continue
+        tokens.push({ value: value, start: start + hit.index, end: start + hit.index + hit[0].length })
+      }
+      if (tokens.length === 0) return null
+      for (var i = 0; i < tokens.length; i += 1) {
+        if (offset >= tokens[i].start && offset <= tokens[i].end) return tokens[i].value
+      }
+      return tokens[0].value
+    }
+
+    /** Character offset of the caret inside a block, or -1 when it cannot be resolved. */
+    function caretOffsetInBlock(block, event) {
+      var range = null
+      if (typeof document.caretRangeFromPoint === 'function') {
+        range = document.caretRangeFromPoint(event.clientX, event.clientY)
+      } else if (typeof document.caretPositionFromPoint === 'function') {
+        var position = document.caretPositionFromPoint(event.clientX, event.clientY)
+        if (position !== null && position !== undefined) {
+          range = document.createRange()
+          try {
+            range.setStart(position.offsetNode, position.offset)
+            range.collapse(true)
+          } catch (error) {
+            range = null
+          }
+        }
+      }
+      if (range === null || !block.contains(range.startContainer)) return -1
+      var pre = document.createRange()
+      pre.selectNodeContents(block)
+      try {
+        pre.setEnd(range.startContainer, range.startOffset)
+      } catch (error) {
+        return -1
+      }
+      return pre.toString().length
+    }
+
     function PrdRichEditor(props) {
       var hostRef = useRef(null)
       var statusPair = useState('loading')
@@ -2115,6 +2165,10 @@ window.__ModuleLoader__.load({
       var setStatus = statusPair[1]
       var changeRef = useRef(props.onChange)
       changeRef.current = props.onChange
+      var propsOnFocusAnchor = useRef(props.onFocusAnchor)
+      propsOnFocusAnchor.current = props.onFocusAnchor
+      var propsOnFocusSection = useRef(props.onFocusSection)
+      propsOnFocusSection.current = props.onFocusSection
       /** The live Quill instance; null until the vendor bundle resolves. */
       var quillRef = useRef(null)
       /**
@@ -2170,6 +2224,48 @@ window.__ModuleLoader__.load({
                 }
                 if (typeof next === 'string') shownRef.current = next
                 if (changeRef.current) changeRef.current(html, typeof next === 'string' ? next : undefined)
+              })
+              var focusAnchorRef = function (selector) {
+                if (typeof propsOnFocusAnchor.current === 'function') propsOnFocusAnchor.current(selector)
+              }
+              var focusSectionRef = function (title) {
+                if (typeof propsOnFocusSection.current === 'function') propsOnFocusSection.current(title)
+              }
+              quill.root.addEventListener('click', function (event) {
+                var target = event.target
+                if (target === null || typeof target.closest !== 'function') return
+                var heading = target.closest('h1,h2,h3,h4,h5,h6')
+                if (heading !== null && quill.root.contains(heading)) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  focusSectionRef((heading.textContent || '').trim())
+                  return
+                }
+                var block = target.closest('p')
+                if (block === null || !quill.root.contains(block)) return
+                var selector = anchorSelectorAt(block.textContent || '', caretOffsetInBlock(block, event))
+                if (selector === null) return
+                event.preventDefault()
+                event.stopPropagation()
+                focusAnchorRef(selector)
+              })
+              var markedBlock = null
+              quill.root.addEventListener('mouseover', function (event) {
+                var node = event.target
+                var next = null
+                if (node !== null && typeof node.closest === 'function') {
+                  var hoverHeading = node.closest('h1,h2,h3,h4,h5,h6')
+                  if (hoverHeading !== null && quill.root.contains(hoverHeading)) {
+                    next = hoverHeading
+                  } else {
+                    var hoverBlock = node.closest('p')
+                    if (hoverBlock !== null && /^[ \t]*锚点[：:]/.test(hoverBlock.textContent || '')) next = hoverBlock
+                  }
+                }
+                if (markedBlock === next) return
+                if (markedBlock !== null) markedBlock.classList.remove('pw-focusable')
+                markedBlock = next
+                if (markedBlock !== null) markedBlock.classList.add('pw-focusable')
               })
               setStatus('ready')
             })
@@ -2377,18 +2473,16 @@ window.__ModuleLoader__.load({
       // Anchors of the document being edited, flattened into the bar above the
       // editor. Parsed from the live Markdown (not the saved route.prd) so a
       // freshly typed 「锚点：」 line already targets the new selector.
-      var anchorChips = []
-      try {
-        parsePrdMarkdown(markdown, route.prd).forEach(function (section) {
-          if (!Array.isArray(section.anchors) || section.anchors.length === 0) return
-          anchorChips.push({ title: section.title, anchors: section.anchors })
-        })
-      } catch (error) {
-        anchorChips = []
+      /** Heading click → the first anchor of that section. */
+      function focusSection(title) {
+        for (var i = 0; i < route.prd.length; i += 1) {
+          var section = route.prd[i]
+          if (section.title === title && Array.isArray(section.anchors) && section.anchors.length > 0) {
+            focusFrame(section.anchors[0])
+            return
+          }
+        }
       }
-      var activeSection = viewState.selection !== null ? findPrdSection(route, viewState.selection) : null
-      var visibleChips = anchorChips.slice(0, 12)
-      var hiddenChips = anchorChips.length - visibleChips.length
 
       return h(
         'div',
@@ -2432,38 +2526,6 @@ window.__ModuleLoader__.load({
         ),
         error !== '' ? h('div', { className: 'pw-mdhint pw-mdhint-error', role: 'alert' }, error) : null,
         regionBar,
-        anchorChips.length > 0
-          ? h(
-              'div',
-              {
-                className: 'pw-anchorbar',
-                'aria-label': 'PRD 锚点，点击把画布上对应元素滚动到视口并高亮',
-                onPointerDown: function (event) { event.stopPropagation() },
-                onClick: function (event) { event.stopPropagation() },
-              },
-              visibleChips.map(function (chip, index) {
-                return h(
-                  'button',
-                  {
-                    type: 'button',
-                    key: chip.title + ':' + index,
-                    className: 'pw-chip',
-                    'data-active': activeSection !== null && activeSection.title === chip.title ? '1' : undefined,
-                    title: chip.title + ' · ' + chip.anchors.join(' / '),
-                    'aria-label': '定位到画布元素 ' + chip.anchors[0],
-                    onClick: function (event) {
-                      // A chip must never start a canvas gesture or reach the editor.
-                      event.preventDefault()
-                      event.stopPropagation()
-                      focusFrame(chip.anchors[0])
-                    },
-                  },
-                  chip.title + ' · ' + chip.anchors.join(' / '),
-                )
-              }),
-              hiddenChips > 0 ? h('span', { className: 'pw-chip-more' }, '还有 ' + hiddenChips + ' 节') : null,
-            )
-          : null,
         pane === 'source'
           ? h('textarea', {
               className: 'pw-md',
@@ -2478,7 +2540,13 @@ window.__ModuleLoader__.load({
                 }
               },
             })
-          : h(PrdRichEditor, { key: route.id, markdown: markdown, onChange: editorChange }),
+          : h(PrdRichEditor, {
+              key: route.id,
+              markdown: markdown,
+              onChange: editorChange,
+              onFocusAnchor: focusFrame,
+              onFocusSection: focusSection,
+            }),
         h('div', { className: 'pw-mdhint' }, '内容按「## 标题」分节保存；章节里的「锚点：」行会写进该节的锚点。'),
         notes.length > 0
           ? h(

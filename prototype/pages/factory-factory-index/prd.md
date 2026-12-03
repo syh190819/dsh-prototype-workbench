@@ -1,7 +1,3 @@
-## 原型截图
-
-![原型导览 首屏](/prototype-workbench/evidence/pagefactoryindex3ce18a.png)
-
 ## 导览页的入口与作用
 锚点：.idx, .card, .foot
 

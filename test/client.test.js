@@ -295,14 +295,25 @@ test('P2-16: animations respect prefers-reduced-motion', () => {
   assert.ok(SOURCE.includes('@media (prefers-reduced-motion: reduce){.pw-act-spin,.pw-act-label{animation:none !important}}'))
 })
 
-test('P2-19: PRD anchor chips post focus into the frame', () => {
+test('P2-19: PRD headings and anchor tokens post focus into the frame', () => {
   assert.ok(SOURCE.includes('frame.contentWindow.postMessage({ __pw: 1, type: \'focus\', selector: selector }, \'*\')'))
-  assert.ok(SOURCE.includes("className: 'pw-anchorbar'"))
-  assert.ok(SOURCE.includes("'data-active': activeSection !== null"))
-  assert.ok(SOURCE.includes('focusFrame(chip.anchors[0])'))
-  assert.ok(SOURCE.includes('parsePrdMarkdown(markdown, route.prd)'))
-  assert.ok(SOURCE.includes("'还有 ' + hiddenChips + ' 节'"))
-  assert.ok(!SOURCE.includes("className: 'pw-anchorlist'"))
+  // The affordances live inside the document, not in a separate chip bar.
+  assert.ok(!SOURCE.includes("className: 'pw-anchorbar'"))
+  assert.ok(!SOURCE.includes('anchorChips'))
+  assert.ok(SOURCE.includes('function anchorSelectorAt(text, offset)'))
+  assert.ok(SOURCE.includes('function caretOffsetInBlock(block, event)'))
+  assert.ok(SOURCE.includes("quill.root.addEventListener('click'"))
+  assert.ok(SOURCE.includes("target.closest('h1,h2,h3,h4,h5,h6')"))
+  assert.ok(SOURCE.includes("if (markedBlock !== null) markedBlock.classList.add('pw-focusable')"))
+  assert.ok(SOURCE.includes('onFocusAnchor: focusFrame'))
+  assert.ok(SOURCE.includes('onFocusSection: focusSection'))
+  assert.ok(SOURCE.includes('focusFrame(section.anchors[0])'))
+})
+
+test('P2-19: anchor tokens split on the document separators', () => {
+  const tokenSource = SOURCE.slice(SOURCE.indexOf('function anchorSelectorAt'), SOURCE.indexOf('function PrdRichEditor'))
+  assert.ok(tokenSource.includes('/[^,，、]+/g'))
+  assert.ok(tokenSource.includes('/^[ \\t]*锚点[：:][ \\t]*(.+)$/'))
 })
 
 test('reveal fallback points at the readable index.json, not the legacy state.json', () => {

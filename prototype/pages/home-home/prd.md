@@ -1,7 +1,3 @@
-## 原型截图
-
-![首页 Demo 首屏](/prototype-workbench/evidence/pagehomee83249.png)
-
 ## 首页 Demo 的工作台说明
 锚点：#hero, #grid, .card
 

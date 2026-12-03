@@ -27,7 +27,7 @@
 - **拖拽一定能结束**：所有拖拽（拖对象、拖平移、拖手柄、拖框选、拖分隔条）走同一个 `trackPointer(onMove, onEnd)` 收口——拖拽期间给画布/body 打 `data-dragging`，CSS 把原型 iframe 设为 `pointer-events:none`（否则指针滑进 iframe 后父窗口收不到 mouseup，拖拽会卡住）；结束信号除了 `pointerup/mouseup`，还包括 `pointercancel`、窗口 `blur`、页面隐藏、`Esc`。同一时刻只允许一个拖拽（重复 `pointerdown` 被忽略，新的按下会先清掉残留状态）。
 - **点选与框选（同一个「选取」开关）**：工具条只有一个「选取」按钮，点选还是框选由动作决定——按下后位移不超过 3px 算**点选**（松手时用 `elementFromPoint` 取该位置的元素，画布上留下高亮框与 selector 标签，另有更淡的 hover 框跟随）；拖动超过 3px 算**框选**（拉出虚线矩形，松手后在画布层生成区域）。两种结果都会在画布上弹出**浮层操作条**：点选条是「选择器 + 发给模型 + 取消」，框选条是「加入草稿 / 选择章节 / 附加 / 发给模型 / 取消」。`Esc` 取消当前手势并退出选取模式。
 - **需求文档**：右侧是一个**富文本编辑器**（Quill 2），标题/列表/代码块/引用都是真样式；切换「源码」可看和改整份 Markdown。编辑器里的 HTML 在每次变更后经 Turndown 转回 Markdown 再按 `## 标题` 分节解析，因此 `##` 分节、`锚点：a, b`、章节 id 复用等规则与纯文本时代完全一致——Markdown 仍是唯一落盘格式。Quill 的静态资源由 Host 的 `/prototype-workbench/vendor/*` 提供（`vendor/quill.js`、`vendor/quill.snow.css`、`vendor/turndown.js`，均为本地文件），本地加载失败时回落到 jsDelivr CDN；两者都失败则提示切到「源码」直接改 Markdown。文本域上方显示区域框选坐标、目标章节与「附加」按钮。
-- **锚点条（锚点定位就在编辑器里）**：编辑器正上方一条 `.pw-anchorbar`，把当前 Markdown 里**有锚点的章节**渲染成 chip（`标题 · selector`，最多 12 个，超出显示「还有 N 节」）。点 chip → 画布向 iframe 发 `{__pw:1,type:'focus',selector}`，桥内 `scrollIntoView` 并给元素加一圈 1.6 秒的高亮描边；反过来，画布点选命中某章节时对应 chip 带 `data-active`。锚点条在编辑器容器之外、画布手势之上，点击不会误触画布。
+- **定位入口就在文档里（不用抬头找按钮）**：编辑器里的**标题**和「**锚点：**」行自己就是链接。点标题 → 跳到该章节 `anchors[0]`；点「锚点：」行里的某个 selector → 跳到那个 selector（用 `caretRangeFromPoint` 算出点在哪个 token 上，逗号、全角逗号、顿号都是分隔符）。画布随后向 iframe 发 `{__pw:1,type:'focus',selector}`，桥内 `scrollIntoView` 并给元素加一圈 1.6 秒的高亮描边。鼠标移到可点的标题/锚点行上会变手型并浮一层浅蓝底（`.pw-focusable`）；反过来，画布点选命中某章节时，该节标题在编辑器里带 `data-active`。点击就地拦截 `preventDefault + stopPropagation`，不会改动文本，也不会触发画布手势。
 
 ## Tab
 
@@ -79,7 +79,7 @@
 - **fail-closed**：带 `sessionId` 但解析不出工作区根时，读返回 409、写一律拒绝，绝不静默回退到全局目录（否则会把别人的原型写成自己的）；完全不带 `sessionId` 的调用只能读安装级旧文档，写被 403。
 - **同源校验**：所有路由检查 `sec-fetch-site`（非 `same-origin`/`none` 直接 403），写请求要求 `content-type: application/json`，挡住跨站表单与简单请求。
 - **超长章节护栏**：某节正文 > 20,000 字符时（典型的重复转义事故）读出来标记 `oversized` 并截断显示，`/api/health` 的 `warnings` 计数；回写时若能按「同路由 + 同序号 + 同标题」匹配回原文就自动恢复，匹配不上则 409 拒绝，避免把半截内容覆盖回文件。
-- **章节 id 稳定**：id 由标题确定性派生（`prd-` + 标题 sha1 前 6 位），同一份 `prd.md` 每次读盘得到同一组 id，锚点条与画布选区的关联不会漂移。
+- **章节 id 稳定**：id 由标题确定性派生（`prd-` + 标题 sha1 前 6 位），同一份 `prd.md` 每次读盘得到同一组 id，文档内标题/锚点链接与画布选区的关联不会漂移。
 
 ## 工具
 

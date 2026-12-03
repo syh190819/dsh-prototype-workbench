@@ -1,7 +1,3 @@
-## 原型截图
-
-![可视化大屏 首屏](/prototype-workbench/evidence/pagedashboardf90453.png)
-
 ## 可视化大屏的信息架构
 锚点：.page-head, .model, .kpis, .cards2
 

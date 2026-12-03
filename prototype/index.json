@@ -1,9 +1,9 @@
 {
   "version": 2,
-  "revision": 187,
-  "updatedAt": "2026-12-03T08:19:09.215Z",
+  "revision": 205,
+  "updatedAt": "2026-12-03T08:37:31.191Z",
   "home": "home",
-  "activeRouteId": "production",
+  "activeRouteId": "chat",
   "activeTab": "demo",
   "annotations": [],
   "routes": [
