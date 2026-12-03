@@ -1,3 +1,7 @@
+## 原型截图
+
+![原型截图 pageprofile5d45a0.png](/prototype-workbench/evidence/pageprofile5d45a0.png)
+
 ## 个人资料卡的内容
 锚点：.me-card, .me-top, .me-lines
 

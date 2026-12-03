@@ -1,3 +1,7 @@
+## 原型截图
+
+![原型截图 pagelogin2736fa.png](/prototype-workbench/evidence/pagelogin2736fa.png)
+
 ## 登录表单字段
 锚点：#empId, #pwd, #loginBtn, .login-card
 

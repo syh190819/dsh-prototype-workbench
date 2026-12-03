@@ -1,3 +1,7 @@
+## 原型截图
+
+![原型截图 pageproduction90a883.png](/prototype-workbench/evidence/pageproduction90a883.png)
+
 ## 生产管理页的信息架构
 锚点：.page-head, .tiles, .notabs
 

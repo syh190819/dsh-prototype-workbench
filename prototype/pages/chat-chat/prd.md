@@ -1,3 +1,7 @@
+## 原型截图
+
+![原型截图 pagechat7ecde3.png](/prototype-workbench/evidence/pagechat7ecde3.png)
+
 ## AI 聊天独立路由的结构
 锚点：#chatBack, .chat-head, #chatMenuBtn, .chat-body
 
