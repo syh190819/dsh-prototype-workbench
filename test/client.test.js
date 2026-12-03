@@ -334,6 +334,14 @@ test('the wheel zooms from anywhere in the left column', () => {
   assert.ok(SOURCE.includes("event.target.closest('.pw-route-tree') !== null"))
 })
 
+test('the one-screen fit hook runs before every early return', () => {
+  const effectAt = SOURCE.indexOf('var rootEl = rootRef.current')
+  const loadingReturn = SOURCE.indexOf("if (snapshot.loading) return h('div', { className: 'pw-empty' }")
+  assert.ok(effectAt > 0, 'fit effect body not found')
+  assert.ok(loadingReturn > 0, 'loading early return not found')
+  assert.ok(effectAt < loadingReturn, 'a hook after an early return breaks React hook order (blank screen)')
+})
+
 test('reveal fallback points at the readable index.json, not the legacy state.json', () => {
   assert.ok(SOURCE.includes("trimmed + separator + 'index.json'"))
   assert.ok(!SOURCE.includes("trimmed + separator + 'state.json'"))

@@ -2718,6 +2718,43 @@ window.__ModuleLoader__.load({
         [route === null ? '' : route.id, route === null ? 0 : route.width, route === null ? 0 : route.height],
       )
 
+      useEffect(
+        function () {
+          var rootEl = rootRef.current
+          if (rootEl === null) return
+          var scroller = null
+          var node = rootEl.parentElement
+          while (node !== null && node !== document.body && node !== document.documentElement) {
+            var computed = window.getComputedStyle(node)
+            if ((computed.overflowY === 'auto' || computed.overflowY === 'scroll') && node.clientHeight > 0) {
+              scroller = node
+              break
+            }
+            node = node.parentElement
+          }
+          var fit = function () {
+            if (scroller === null) return
+            var rootBox = rootEl.getBoundingClientRect()
+            var hostBox = scroller.getBoundingClientRect()
+            var used = rootBox.top - hostBox.top + scroller.scrollTop
+            var available = Math.max(320, Math.round(scroller.clientHeight - used))
+            rootEl.style.height = available + 'px'
+            rootEl.style.maxHeight = available + 'px'
+          }
+          fit()
+          var observer = typeof ResizeObserver === 'function' ? new ResizeObserver(function () { fit() }) : null
+          if (observer !== null && scroller !== null) observer.observe(scroller)
+          window.addEventListener('resize', fit)
+          return function () {
+            window.removeEventListener('resize', fit)
+            if (observer !== null) observer.disconnect()
+            rootEl.style.height = ''
+            rootEl.style.maxHeight = ''
+          }
+        },
+        [],
+      )
+
       if (snapshot.loading) return h('div', { className: 'pw-empty' }, '加载工作台…')
       if (state === null) {
         return h(
@@ -2803,43 +2840,6 @@ window.__ModuleLoader__.load({
           syncRuleText()
         inputActions.setDraft(text)
       }
-
-      useEffect(
-        function () {
-          var rootEl = rootRef.current
-          if (rootEl === null) return
-          var scroller = null
-          var node = rootEl.parentElement
-          while (node !== null && node !== document.body && node !== document.documentElement) {
-            var computed = window.getComputedStyle(node)
-            if ((computed.overflowY === 'auto' || computed.overflowY === 'scroll') && node.clientHeight > 0) {
-              scroller = node
-              break
-            }
-            node = node.parentElement
-          }
-          var fit = function () {
-            if (scroller === null) return
-            var rootBox = rootEl.getBoundingClientRect()
-            var hostBox = scroller.getBoundingClientRect()
-            var used = rootBox.top - hostBox.top + scroller.scrollTop
-            var available = Math.max(320, Math.round(scroller.clientHeight - used))
-            rootEl.style.height = available + 'px'
-            rootEl.style.maxHeight = available + 'px'
-          }
-          fit()
-          var observer = typeof ResizeObserver === 'function' ? new ResizeObserver(function () { fit() }) : null
-          if (observer !== null && scroller !== null) observer.observe(scroller)
-          window.addEventListener('resize', fit)
-          return function () {
-            window.removeEventListener('resize', fit)
-            if (observer !== null) observer.disconnect()
-            rootEl.style.height = ''
-            rootEl.style.maxHeight = ''
-          }
-        },
-        [],
-      )
 
       return h(
         'div',
