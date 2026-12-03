@@ -2325,6 +2325,43 @@ function registerRoutes(ctx) {
                 sendJson(response, 200, saved)
                 return
               }
+              if (path === `${PREFIX}/api/paths`) {
+                if (request.method !== 'POST') {
+                  sendJson(response, 405, { error: 'method not allowed' })
+                  return
+                }
+                const payload = JSON.parse(await readBody(request))
+                const target = resolveRequestWorkspace(
+                  scope,
+                  typeof payload?.sessionId === 'string' && payload.sessionId !== '' ? payload.sessionId : querySession,
+                )
+                if (target.paths === null) {
+                  sendJson(response, 409, { error: UNRESOLVED_WORKSPACE })
+                  return
+                }
+                try {
+                  const document = await readDocument(target.paths)
+                  const routeId =
+                    typeof payload?.routeId === 'string' && payload.routeId !== '' ? payload.routeId : document.activeRouteId
+                  const route = document.routes.find((item) => item.id === routeId)
+                  if (route === undefined) {
+                    sendJson(response, 404, { error: `route not found: ${routeId}` })
+                    return
+                  }
+                  const storage = routeStorage(document.routes).get(route.id)
+                  sendJson(response, 200, {
+                    ok: true,
+                    routeId: route.id,
+                    folder: storage === undefined ? null : resolveInside(target.paths.dir, storage.dir),
+                    page: storage === undefined ? null : resolveInside(target.paths.dir, storage.page),
+                    prd: storage === undefined ? null : resolveInside(target.paths.dir, storage.prd),
+                    relative: storage === undefined ? null : storage.dir,
+                  })
+                } catch (error) {
+                  sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
+                }
+                return
+              }
               if (path === `${PREFIX}/api/health`) {
                 if (request.method !== 'GET') {
                   sendJson(response, 405, { error: 'method not allowed' })

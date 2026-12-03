@@ -652,7 +652,7 @@ window.__ModuleLoader__.load({
             store.saveTimerPending = false
             store.conflict = false
             store.error = null
-            store.notice = '保存完成'
+            store.notice = '保存完成 ' + dateTimeText()
             emit(store)
           })
           .catch(function (error) {
@@ -753,6 +753,19 @@ window.__ModuleLoader__.load({
       '.pw-route-node[data-on="1"]{background:#eef3fb}' +
       '.pw-route-node-name{flex:1;min-width:0;border:0;background:transparent;color:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;cursor:pointer}' +
       '.pw-route-tree-toggle{position:absolute;z-index:10;left:10px;top:10px}' +
+      '.pw-routemenu{position:relative;display:inline-flex;align-items:center}' +
+      '.pw-routemenu-btn{display:inline-flex;align-items:center;gap:6px;max-width:min(34vw,260px)}' +
+      '.pw-routemenu-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.pw-caret{opacity:.55;font-size:10px}' +
+      '.pw-routemenu-pop{position:absolute;left:0;top:calc(100% + 6px);z-index:80;width:min(330px,76vw)}' +
+      '.pw-routemenu-pop .pw-route-tree{position:static;width:100%;max-height:min(56vh,420px)}' +
+      '.pw-pathwrap{position:relative;display:inline-flex;align-items:center;gap:6px}' +
+      '.pw-pathhint{max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-col{position:relative}' +
+      '.pw-tools{position:absolute;left:10px;top:10px;z-index:6;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:10px;background:rgba(255,255,255,.96);box-shadow:0 6px 18px rgba(15,23,42,.10);padding:4px 8px}' +
+      '.pw-editorwrap{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column}' +
+      '.pw-paneswitch{position:absolute;right:12px;top:5px;z-index:5;display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:999px;background:rgba(255,255,255,.96);box-shadow:0 2px 8px rgba(15,23,42,.08)}' +
+      '.pw-paneswitch .pw-switch{padding:1px 9px;border-radius:999px;font-size:11px;line-height:1.6}' +
       '.pw-prdpane{box-sizing:border-box;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-left:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-routebar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-region{position:absolute;z-index:5;border:1px solid #2b5cff;background:rgba(43,92,255,.16);pointer-events:none}' +
@@ -946,6 +959,137 @@ window.__ModuleLoader__.load({
     }
 
     /** Collapsible route tree floating over the canvas top-left corner. */
+    function dateTimeText() {
+      var now = new Date()
+      var pad = function (value) { return value < 10 ? '0' + value : String(value) }
+      return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds())
+    }
+
+    /**
+     * Copy the folder that holds this page's page.html + prd.md. The user asked
+     * for a clipboard-only action (no file manager window), so the only state
+     * this button owns is the resolved path and the toast that confirms it.
+     */
+    function CopyPathButton(props) {
+      var pathPair = useState('')
+      var path = pathPair[0]
+      var setPath = pathPair[1]
+      var hintPair = useState('')
+      var hint = hintPair[0]
+      var setHint = hintPair[1]
+      var timer = useRef(null)
+      var alive = useRef(true)
+      useEffect(
+        function () {
+          alive.current = true
+          return function () {
+            alive.current = false
+            if (timer.current !== null) clearTimeout(timer.current)
+          }
+        },
+        [],
+      )
+      var flash = function (text) {
+        setHint(text)
+        if (timer.current !== null) clearTimeout(timer.current)
+        timer.current = setTimeout(function () { if (alive.current) setHint('') }, 2800)
+      }
+      var request = function () {
+        return fetch(apiUrl('paths'), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ routeId: props.routeId, sessionId: currentSessionId }),
+        })
+          .then(function (response) {
+            if (!response.ok) throw new Error('paths ' + response.status)
+            return response.json()
+          })
+          .then(function (data) {
+            var folder = data !== null && typeof data.folder === 'string' ? data.folder : ''
+            if (folder !== '' && alive.current) setPath(folder)
+            return folder
+          })
+          .catch(function () { return '' })
+      }
+      useEffect(
+        function () {
+          setPath('')
+          request()
+        },
+        [props.routeId],
+      )
+      var onClick = function () {
+        request()
+          .then(function (folder) { return folder !== '' ? folder : path })
+          .then(function (target) {
+            if (typeof target !== 'string' || target === '') { flash('暂未取到路径'); return null }
+            return copyPathText(target).then(function (copied) { flash(copied ? '复制地址成功' : '浏览器拒绝了剪贴板') })
+          })
+          .catch(function () { flash('复制失败') })
+      }
+      return h(
+        'span',
+        { className: 'pw-pathwrap' },
+        h('button', {
+          className: 'pw-btn',
+          type: 'button',
+          onClick: onClick,
+          title: path === '' ? '复制当前页面所在的文件夹地址' : path,
+        }, '复制路径'),
+        hint === '' ? null : h('span', { className: 'pw-pathhint', role: 'status' }, hint),
+      )
+    }
+
+    /**
+     * The page switcher. It replaced the floating tree over the canvas: one
+     * dropdown in the workbench bar now owns every global page action.
+     */
+    function RouteDropdown(props) {
+      var pair = useState(false)
+      var open = pair[0]
+      var setOpen = pair[1]
+      var wrapRef = useRef(null)
+      useEffect(
+        function () {
+          if (!open) return function () {}
+          var onDown = function (event) {
+            var box = wrapRef.current
+            if (box !== null && event.target instanceof Node && box.contains(event.target)) return
+            setOpen(false)
+          }
+          document.addEventListener('mousedown', onDown, true)
+          return function () { document.removeEventListener('mousedown', onDown, true) }
+        },
+        [open],
+      )
+      var active = props.route
+      return h(
+        'div',
+        { className: 'pw-routemenu', ref: wrapRef },
+        h('button', {
+          className: 'pw-btn pw-routemenu-btn',
+          type: 'button',
+          'aria-haspopup': 'tree',
+          'aria-expanded': open ? 'true' : 'false',
+          onClick: function () { setOpen(!open) },
+          title: '切换页面，或新建 / 删除页面',
+        }, h('span', { className: 'pw-routemenu-name' }, active ? active.name : '选择页面'), h('span', { className: 'pw-caret', 'aria-hidden': 'true' }, '▾')),
+        open
+          ? h('div', { className: 'pw-routemenu-pop' },
+              h(RouteTree, {
+                state: props.state,
+                onSelect: function (id) { props.onSelect(id); setOpen(false) },
+                onAdd: props.onAdd,
+                onDelete: props.onDelete,
+                open: true,
+                onOpenChange: function (value) { if (!value) setOpen(false) },
+              }),
+            )
+          : null,
+      )
+    }
+
     function RouteTree(props) {
       var localOpenPair = useState(false)
       var isOpen = typeof props.open === 'boolean' ? props.open : localOpenPair[0]
@@ -1081,7 +1225,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pw-routepath', style: { paddingLeft: (depth * 15 + 31) + 'px' } },
             h('span', { className: 'pw-routepath-path' }, route.path),
             h('span', { className: 'pw-routepath-meta' }, route.width + '×' + route.height),
-            h('span', { className: 'pw-routepath-meta' }, route.prd.length + ' 节'),
             routeNoteCount(route) > 0 ? h('span', { className: 'pw-routepath-meta' }, routeNoteCount(route) + ' 注') : null,
           ),
           hasChildren && isExpanded ? h('div', { role: 'group' }, children.map(function (child) { return renderNode(child, depth + 1) })) : null,
@@ -1784,12 +1927,6 @@ window.__ModuleLoader__.load({
             },
             '适配视图',
           ),
-          h(RevealPathButton, {
-            target: 'state',
-            prefer: 'page',
-            label: '📁 位置',
-            title: '在文件管理器中显示当前页面的 page.html（路由 HTML 每页一个文件，PRD 另有 prd.md）',
-          }),
           h('span', { className: 'pw-spacer' }),
           h('span', { className: 'pw-badge', title: '当前路由视口尺寸' }, route.width + ' × ' + route.height),
         ),
@@ -1801,14 +1938,6 @@ window.__ModuleLoader__.load({
             'data-mode': mode,
             'data-dragging': dragging ? '1' : undefined,
           },
-          h(RouteTree, {
-              state: state,
-              onSelect: props.onSelectRoute,
-              onAdd: props.onAddRoute,
-              onDelete: props.onDeleteRoute,
-              open: props.treeOpen,
-              onOpenChange: props.onTreeOpenChange,
-            }),
           h(
             'div',
             {
@@ -2431,6 +2560,7 @@ window.__ModuleLoader__.load({
       var srcPair = useState(stripAnchorLines(prdToMarkdown(route.prd)))
       var markdown = srcPair[0]
       var setMarkdown = srcPair[1]
+      var dirtyRef = useRef(false)
       var panePair = useState('rich')
       var pane = panePair[0]
       var setPane = panePair[1]
@@ -2497,6 +2627,7 @@ window.__ModuleLoader__.load({
           var sections = mergeAnchors(parsePrdMarkdown(text, route.prd), route.prd)
           lastCommitted.current = stripAnchorLines(prdToMarkdown(sections))
           setError('')
+          dirtyRef.current = false
           // Name the route the text came from: the pane may have been re-keyed
           // to another route while a debounce was still pending.
           if (typeof props.onSavePrd === 'function') props.onSavePrd(route.id, sections)
@@ -2507,6 +2638,7 @@ window.__ModuleLoader__.load({
 
       var scheduleCommit = function (next) {
         setMarkdown(next)
+        dirtyRef.current = true
         if (commitTimer.current !== null) clearTimeout(commitTimer.current)
         commitTimer.current = setTimeout(function () {
           commitTimer.current = null
@@ -2518,6 +2650,36 @@ window.__ModuleLoader__.load({
         function () {
           return function () {
             if (commitTimer.current !== null) clearTimeout(commitTimer.current)
+          }
+        },
+        [],
+      )
+
+      var flushRef = useRef(function () {})
+      var flush = function () {
+        var current = draftRef.current
+        if (current === null) return
+        if (!dirtyRef.current) return
+        commit(current.markdown)
+      }
+      flushRef.current = flush
+
+      // The save button is gone: blur saves, a 30s timer saves, Ctrl+S saves.
+      useEffect(
+        function () {
+          var timer = setInterval(function () { flushRef.current() }, 30000)
+          var onKeyDown = function (event) {
+            var withModifier = event.ctrlKey === true || event.metaKey === true
+            var isS = event.key === 's' || event.key === 'S'
+            if (!withModifier || !isS) return
+            event.preventDefault()
+            event.stopPropagation()
+            flushRef.current()
+          }
+          window.addEventListener('keydown', onKeyDown, true)
+          return function () {
+            clearInterval(timer)
+            window.removeEventListener('keydown', onKeyDown, true)
           }
         },
         [],
@@ -2593,39 +2755,9 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'pw-colhead' },
-          h('span', { className: 'pw-coltitle' }, 'PRD'),
+          h('span', { className: 'pw-coltitle' }, '需求文档'),
           h('span', { className: 'pw-prdroute', title: route.path || '' }, route.name || route.id),
-          h('span', { className: 'pw-badge' }, route.prd.length + ' 节'),
           h('span', { className: 'pw-spacer' }),
-          h(
-            'button',
-            {
-              className: 'pw-btn',
-              'data-primary': pane === 'rich' ? '1' : undefined,
-              onClick: function () { setPane('rich') },
-              title: '富文本编辑，保存时仍写成 Markdown',
-            },
-            '富文本',
-          ),
-          h(
-            'button',
-            {
-              className: 'pw-btn',
-              'data-primary': pane === 'source' ? '1' : undefined,
-              onClick: function () { setPane('source') },
-              title: '直接编辑 Markdown 源码',
-            },
-            '源码',
-          ),
-          h('button', { className: 'pw-btn', onClick: addSection, title: '在文末追加一条 ## 章节' }, '+ 章节'),
-          h('button', { className: 'pw-btn', onClick: function () { commit(markdown) }, title: '立刻保存（编辑内容也会自动保存）' }, '保存'),
-          h(RevealPathButton, {
-            target: 'state',
-            prefer: 'prd',
-            label: '📁 位置',
-            align: 'right',
-            title: '在文件管理器中显示当前路由的 prd.md（PRD 正文按路由分文件存放）',
-          }),
         ),
         error !== '' ? h('div', { className: 'pw-mdhint pw-mdhint-error', role: 'alert' }, error) : null,
         h(PrdLinkRail, {
@@ -2635,26 +2767,54 @@ window.__ModuleLoader__.load({
           onLink: props.onLink,
         }),
         regionBar,
-        pane === 'source'
-          ? h('textarea', {
-              className: 'pw-md',
-              value: markdown,
-              spellCheck: false,
-              onChange: function (event) { scheduleCommit(event.target.value) },
-              onBlur: function (event) { commit(event.target.value) },
-              onKeyDown: function (event) {
-                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                  event.preventDefault()
-                  commit(event.target.value)
-                }
-              },
-            })
-          : h(PrdRichEditor, {
-              key: route.id,
-              markdown: markdown,
-              onChange: editorChange,
-
-            }),
+        h(
+          'div',
+          {
+            className: 'pw-editorwrap',
+            onBlur: function () {
+              if (typeof flushRef.current === 'function') flushRef.current()
+            },
+          },
+          h(
+            'div',
+            { className: 'pw-paneswitch', role: 'group', 'aria-label': '编辑方式' },
+            h('button', {
+              className: 'pw-btn pw-switch',
+              type: 'button',
+              'data-primary': pane === 'rich' ? '1' : undefined,
+              'aria-pressed': pane === 'rich' ? 'true' : 'false',
+              onClick: function () { setPane('rich') },
+              title: '富文本编辑，保存时仍写成 Markdown',
+            }, '富文本'),
+            h('button', {
+              className: 'pw-btn pw-switch',
+              type: 'button',
+              'data-primary': pane === 'source' ? '1' : undefined,
+              'aria-pressed': pane === 'source' ? 'true' : 'false',
+              onClick: function () { setPane('source') },
+              title: '直接编辑 Markdown 源码',
+            }, '源码'),
+          ),
+          pane === 'source'
+            ? h('textarea', {
+                className: 'pw-md',
+                value: markdown,
+                spellCheck: false,
+                onChange: function (event) { scheduleCommit(event.target.value) },
+                onBlur: function (event) { commit(event.target.value) },
+                onKeyDown: function (event) {
+                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                    event.preventDefault()
+                    commit(event.target.value)
+                  }
+                },
+              })
+            : h(PrdRichEditor, {
+                key: route.id,
+                markdown: markdown,
+                onChange: editorChange,
+              }),
+        ),
         h('div', { className: 'pw-mdhint' }, '内容按「## 标题」分节保存。哪个章节对应画布上的哪些元素，改在上面的「章节与联动」里，文中的「锚点：」行只是它的落盘形式。'),
         notes.length > 0
           ? h(
@@ -2831,6 +2991,47 @@ window.__ModuleLoader__.load({
       var adjustSplit = function (delta) { setSplitPercent(function (value) { return Math.max(20, Math.min(80, value + delta)) }) }
 
       /** Map a pick inside the frame to a PRD section and focus it. */
+      var selectRoute = function (id) { mutate(function (draft) { draft.activeRouteId = id }) }
+      var createRoute = function (parentId) {
+        var id = 'route-' + Date.now().toString(36)
+        var parent = parentId ? state.routes.find(function (item) { return item.id === parentId }) : null
+        var selectedParent = parent
+        var depth = 1
+        var seenParents = new Set()
+        while (parent) {
+          if (seenParents.has(parent.id)) { store.error = '路由层级存在循环，无法新建子路由'; emit(store); return }
+          seenParents.add(parent.id)
+          if (!parent.parentRouteId) break
+          depth += 1
+          parent = state.routes.find(function (item) { return item.id === parent.parentRouteId })
+        }
+        if (parentId && (!parent || depth >= 10)) { store.error = '路由最多嵌套 10 层或父路由不存在'; emit(store); return }
+        var name = '新页面 ' + (state.routes.length + 1)
+        var path = (selectedParent ? selectedParent.path.replace(/\/$/, '') : '') + '/' + 'page-' + (state.routes.length + 1)
+        mutate(function (draft) {
+          draft.routes.push({ id: id, name: name, path: path, ...(parentId ? { parentRouteId: parentId } : {}), width: 1440, height: 900, html: '<!doctype html><html><body></body></html>', prd: [] })
+          draft.activeRouteId = id
+        })
+      }
+      var removeRouteTree = function (routeId) {
+        var doomed = new Set([routeId])
+        var grew = true
+        while (grew) {
+          grew = false
+          state.routes.forEach(function (item) {
+            if (item.parentRouteId && doomed.has(item.parentRouteId) && !doomed.has(item.id)) { doomed.add(item.id); grew = true }
+          })
+        }
+        mutate(function (draft) {
+          draft.routes = draft.routes.filter(function (item) { return !doomed.has(item.id) })
+          if (Array.isArray(draft.annotations)) {
+            draft.annotations = draft.annotations.filter(function (annotation) { return !annotation || !doomed.has(annotation.routeId) })
+          }
+          if (doomed.has(draft.activeRouteId)) { draft.activeRouteId = draft.routes.length > 0 ? draft.routes[0].id : null }
+        })
+        setView({ selection: null, hover: null, region: null, focusedPrdId: null })
+      }
+
       var onPick = function (picked) {
         var matched = findPrdSection(route, picked)
         setView({
@@ -2889,8 +3090,15 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'pw-head' },
           h('span', { className: 'pw-title' }, '原型工作台'),
+          h(RouteDropdown, {
+            state: state,
+            route: route,
+            onSelect: selectRoute,
+            onAdd: createRoute,
+            onDelete: removeRouteTree,
+          }),
+          h(CopyPathButton, { routeId: route.id }),
           h('span', { className: 'pw-spacer' }),
-          h('button', { className: 'pw-btn', title: '返回原生聊天视图', onClick: function () { if (typeof props.openView === 'function') props.openView('chat', '') } }, '原生对话'),
           h('span', { className: 'pw-save-status', role: 'status', 'aria-live': 'polite', 'data-error': snapshot.error ? '1' : undefined }, snapshot.error ? '保存失败' : snapshot.saving ? '保存中…' : snapshot.saveTimerPending || snapshot.dirty ? '未保存' : snapshot.notice || '已保存'),
           snapshot.error
             ? h('div', { className: 'pw-saveerror', role: 'alert' },
@@ -2908,9 +3116,7 @@ window.__ModuleLoader__.load({
               { className: 'pw-body', ref: bodyRef, 'data-dragging': splitDragging ? '1' : undefined },
               h('div', { className: 'pw-work', style: { width: 'calc(' + splitPercent + '% - 4px)' } },
                 h('div', { className: 'pw-routebar' },
-                  h('span', { className: 'pw-title' }, '页面'),
-                  h('span', { className: 'pw-spacer' }),
-                  h('span', { className: 'pw-badge' }, route.width + ' × ' + route.height),
+                  h('span', { className: 'pw-title' }, '原型画布'),
                 ),
                 h(Canvas, {
                 state: state,
