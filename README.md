@@ -34,17 +34,19 @@ plugin_manager action=install_bundle target=<本仓库绝对路径>
 
 ## 数据与接口
 
-插件只读写自己的数据目录，不碰 profile 和会话数据：
+**每个工作区一份文档**，放在该工作区根目录下，因此不同工作区的原型互不干扰、随项目一起提交：
 
 ```
-$DSH_HOME/prototype-workbench/state.json
+<workspaceRoot>/.prototype-workbench/state.json
 ```
 
-Host 侧注册的是不需要 shell token 的前缀路由（`ctx.inject(['webServer'])`）：
+目录不存在时自动新建。没有会话上下文（或解析不到工作区）时退回旧的全局目录 `$DSH_HOME/prototype-workbench/state.json`；如果全局文档存在而工作区还没有文档，会把它**复制**进当前工作区一次，旧数据不丢。
+
+Host 侧注册的是不需要 shell token 的前缀路由（`ctx.inject(['webServer'])`），会话通过 `?sessionId=` 指定：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/prototype-workbench/api/health` | `{ ok, name, dataDir }` |
+| GET | `/prototype-workbench/api/health` | `{ ok, name, dataDir, workspaceRoot, legacyDir }` |
 | GET | `/prototype-workbench/api/state` | 整个工作台文档（routes / activeTab / annotations） |
 | PUT | `/prototype-workbench/api/state` | 兼容整文档覆盖写，body 上限 32 MB；传入较旧 revision 返回 409 |
 | POST | `/prototype-workbench/api/action` | 共享 Host 操作：apply / create-route / attach-region / attach-image / save-image |
@@ -70,17 +72,41 @@ Host 侧注册的是不需要 shell token 的前缀路由（`ctx.inject(['webSer
 
 ## 工具
 
-- **`prototype_apply`** — 写某条路由的 HTML / 视口尺寸 / PRD 章节，或新增根路由/子路由（`parentRouteId` 指定父路由，最多嵌套 10 层）。
-- **`delegate_to_specialist`** — `specialty`（prototype / prd / annotation / size-fit）× `route_scope`（current / cross-page），把当前路由的视口尺寸、裁剪后的 HTML、PRD 章节索引和框选元素打包成 brief，经 `ctx.subagents.startActivation` 起子 Agent。
+单一事实源约定：**PRD 是业务逻辑的唯一权威，画布 HTML 只是它的可视化呈现**。任何交互改动都要先 `update_prd`、再 `update_prototype`，两步不可拆分；只改视觉而不动 PRD 属于缺陷。这条约定通过两处生效：
+
+- 工具描述里写死了这条顺序（模型每次看到工具就会读到）；
+- Host 用 `systemPrompt.section({ order: 8500 })` 注入一段同名策略，在真正有会话（`context.agent` 存在）时才出现，避免污染其它会话的系统提示。
+
+- **`update_prd`** — 写某条路由的权威 PRD。`sections` 数组整体替换；或 `content` Markdown，每个 `## 标题` 起一节、可选 `锚点：a, b` 一行声明该条款管辖的 selector。
+- **`update_prototype`** — 写某条路由的画布 HTML。`html` 传完整文档；或用 `html_fragment` + `selector`（`body` 或 `#id`）只替换该元素的内部 HTML。
+- **`get_prototype_context`** — 只读：返回路由列表、视口尺寸、该路由的 PRD（Markdown）与 HTML，让模型在改动前拿到真实现状。
+- **`prototype_apply`** — 底层写入：HTML / 视口尺寸 / PRD 章节 / 新增根路由或子路由（`parentRouteId` 指定父路由，最多嵌套 10 层）。
+- **`delegate_to_specialist`** — `specialty`（prototype / prd / annotation / size-fit）× `route_scope`（current / cross-page），把当前路由的视口尺寸、裁剪后的 HTML、PRD 章节索引和框选元素打包成 brief，经 `ctx.subagents.startActivation` 起子 Agent。该服务不存在时不注册这个工具。
+
+### 画布点选带给模型的上下文
+
+工具条打开「框选元素」后点画布里的任意元素，客户端会把下面这三类信息一起塞进原生草稿（不自动发送）：
+
+1. **元素身份**：`selector`、`id`、`data-*` / `name` / `role` / `aria-label` 等属性，可在 HTML 里唯一定位；
+2. **PRD 条款**：按 `anchors`（selector 精确或包含匹配）或元素文案匹配到的那一节 PRD 正文与标题；
+3. **同步要求**：提示模型先 `update_prd` 再 `update_prototype`。
+
+顶栏出现「选中 <selector> · 发给模型」按钮时可再手动发送一次。这样「把这个按钮改成蓝色」这类指令会连带 PRD 里「按钮状态」条款一起进上下文，而不是被当成纯视觉改动。
 
 ## 开发
 
 没有构建步骤：`index.js` 是 Host 半边的纯 ESM，`client.js` 是浏览器半边的 `__ModuleLoader__` 工厂模块。源码即产物。
 
 ```bash
-# 语法检查（宿主机没有全局 node，用 DSH 自带的运行时）
-~/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node --check client.js
+# 语法检查 + 测试（宿主机没有全局 node，用 DSH 自带的运行时）
+NODE=~/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node
+$NODE --check client.js
+$NODE --test "test/*.test.js"
 ```
+
+`test/host.test.js` 覆盖文档迁移与共享 action；`test/workbench.test.js` 覆盖每个工作区各一份文档、PRD 的 Markdown 解析、原型 HTML 片段替换，以及 `update_prd` → `update_prototype` → `get_prototype_context` 的完整读写（用临时目录做工作区，不碰真实数据）。
+
+布局想在没有 DevTools 的情况下验证，可以跑 `.tmp/layout/check.mjs` 的思路：从 `client.js` 抽出真实 CSS，拼一个等价 DOM，再用 headless Edge `--dump-dom` 读回各盒子的实测高度。
 
 `tools/` 下两个脚本用来读 DSH 自己的 `app.asar`（桌面版全部实现代码都打在里面，普通文件工具读不到）：
 
@@ -98,8 +124,9 @@ node tools/asar-grep.js  <app.asar> <pathRegex> <literal> [maxHits]
 ## 目录
 
 ```
-index.js              Host 半边：HTTP 路由、数据读写、两个模型工具
-client.js             浏览器半边：Conversation View、悬浮路由树、可调画布/PRD 分栏、只读历史页签
+index.js              Host 半边：HTTP 路由、每工作区文档读写、五个模型工具、单一事实源提示词
+client.js             浏览器半边：Conversation View、悬浮路由树、可调画布/PRD 分栏、点选带回 PRD 条款、只读历史页签
+test/                  Host 自动化测试（node --test）
 cordis.patch.yml      bundle 补丁层
 locale/{zh,en}.json   插件元信息与文案
 docs/DETAIL.md        面板结构、交互与数据流说明

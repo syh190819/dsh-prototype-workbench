@@ -22,13 +22,76 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------- transport
 
+    /** 布局诊断开关：排查画布塌陷用，定位后置回 false。 */
+
+    /**
+     * Session whose workspace owns the document. Set from the view's
+     * `inject(sessionId)` so the Host half can resolve the per-workspace data
+     * directory instead of falling back to a global file.
+     */
+    var currentSessionId = null
+
     /** Resolve an API path against the page origin, never the Host origin. */
     function apiUrl(path) {
-      return new URL('prototype-workbench/api/' + path, document.baseURI).href
+      var url = new URL('prototype-workbench/api/' + path, document.baseURI)
+      if (currentSessionId !== null && currentSessionId !== '') url.searchParams.set('sessionId', currentSessionId)
+      return url.href
     }
 
     /** The browser blocklists these; keep the canvas honest about failures. */
     var bridgeInjected = new WeakSet()
+
+    /** 按锚点（其次按文案）把画布上选中的元素对回 PRD 条款。 */
+    function findPrdSection(route, picked) {
+      if (route === null || !Array.isArray(route.prd)) return null
+      var selector = picked !== null && typeof picked.selector === 'string' ? picked.selector : ''
+      var matched = null
+      route.prd.forEach(function (section) {
+        if (matched !== null) return
+        var anchors = Array.isArray(section.anchors) ? section.anchors : []
+        anchors.forEach(function (anchor) {
+          if (matched !== null) return
+          if (typeof anchor !== 'string' || anchor === '') return
+          if (anchor === selector || selector.indexOf(anchor) >= 0) matched = section
+        })
+      })
+      if (matched !== null) return matched
+      var needle = picked !== null && typeof picked.label === 'string' ? picked.label.slice(0, 12) : ''
+      if (needle === '') return null
+      route.prd.forEach(function (section) {
+        if (matched !== null) return
+        if (typeof section.body === 'string' && section.body.indexOf(needle) >= 0) matched = section
+      })
+      return matched
+    }
+
+    /** 把选中元素渲染成交给模型的上下文块（元素标识 + 对应 PRD 条款）。 */
+    function describePick(route, picked) {
+      var lines = []
+      var tag = typeof picked.tag === 'string' && picked.tag !== '' ? picked.tag : 'element'
+      var label = typeof picked.label === 'string' ? picked.label : ''
+      lines.push('- 元素：<' + tag + '>' + (label !== '' ? ' 文本「' + label + '」' : ''))
+      lines.push('- 定位标识：selector=' + picked.selector + (picked.id ? '；id=#' + picked.id : ''))
+      var attrs = picked.attrs !== null && typeof picked.attrs === 'object' ? Object.keys(picked.attrs) : []
+      if (attrs.length > 0) {
+        lines.push('- 属性：' + attrs.map(function (key) { return key + '="' + String(picked.attrs[key]) + '"' }).join(' '))
+      }
+      var section = findPrdSection(route, picked)
+      if (section === null) {
+        lines.push('- PRD 条款：未匹配到锚点。请先判断该元素属于哪条规则；确实是新规则就先 update_prd 新建条目再改页面。')
+      } else {
+        lines.push('- PRD 条款：【' + section.title + '】' + section.body)
+        if (Array.isArray(section.anchors) && section.anchors.length > 0) {
+          lines.push('- 条款锚点：' + section.anchors.join(', '))
+        }
+      }
+      return lines.join('\n')
+    }
+
+    /** 所有“发给模型”的草稿共用同一段流程约束。 */
+    function syncRuleText() {
+      return '要求：先调用 update_prd 更新或补充对应条款，再调用 update_prototype 同步页面 HTML；两步不可拆分，也不要只改视觉。'
+    }
 
     /**
      * Append the canvas bridge to a route document. The bridge turns pointer
@@ -49,6 +112,8 @@ window.__ModuleLoader__.load({
         'if(cls)s+="."+cls;var p=cur.parentElement;if(p){var i=1,q=cur;while((q=q.previousElementSibling)){if(q.tagName===cur.tagName)i++}s+=":nth-of-type("+i+")"}' +
         'parts.unshift(s);cur=p}return parts.join(">")}' +
         'function box(el){var r=el.getBoundingClientRect();return{left:r.left,top:r.top,width:r.width,height:r.height}}' +
+        'function at(el){var o={},ns=["id","name","role","type","aria-label"];for(var i=0;i<el.attributes.length&&i<16;i++){var a=el.attributes[i];' +
+        'if(ns.indexOf(a.name)>=0||a.name.indexOf("data-")===0)o[a.name]=String(a.value).slice(0,80)}return o}' +
         'var mode="off";' +
         'window.addEventListener("message",function(e){if(e.source!==parent)return;var d=e.data;if(!d||d.__pw!==1)return;' +
         'if(d.type==="mode"&&(d.mode==="off"||d.mode==="pick"||d.mode==="region")){mode=d.mode}' +
@@ -57,13 +122,13 @@ window.__ModuleLoader__.load({
         'document.addEventListener("mousedown",function(e){if(mode!=="pick")return;' +
         'e.preventDefault();e.stopPropagation();var el=e.target;if(!el||el.nodeType!==1)return;' +
         'parent.postMessage({__pw:1,type:"picked",selector:sel(el),tag:el.tagName.toLowerCase(),' +
-        'label:(el.textContent||"").trim().slice(0,90),box:box(el)},' + '"*"' + ')},true);' +
+        'label:(el.textContent||"").trim().slice(0,90),id:el.id||"",attrs:at(el),box:box(el)},' + '"*"' + ')},true);' +
         'window.addEventListener("message",function(e){if(e.source!==parent)return;var d=e.data;if(!d||d.__pw!==1)return;' +
         'if(d.type==="marquee"){var hit=document.elementFromPoint(d.x,d.y);if(hit&&hit.nodeType===1){' +
         'parent.postMessage({__pw:1,type:"hover",selector:sel(hit),box:box(hit)},"*")}}' +
         'if(d.type==="marquee-end"&&d.x!==undefined){var el=document.elementFromPoint(d.x,d.y);' +
         'if(el&&el.nodeType===1)parent.postMessage({__pw:1,type:"picked",selector:sel(el),' +
-        'tag:el.tagName.toLowerCase(),label:(el.textContent||"").trim().slice(0,90),box:box(el)},"*")}' +
+        'tag:el.tagName.toLowerCase(),label:(el.textContent||"").trim().slice(0,90),id:el.id||"",attrs:at(el),box:box(el)},"*")}' +
         '});' +
         '})();</scr' +
         'ipt>'
@@ -261,7 +326,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------ styles
 
     var CSS =
-      '.pw-root{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#12161c);font-size:13px}' +
+      '.pw-root{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#12161c);font-size:13px}' +
       '.pw-head{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);flex:0 0 auto}' +
       '.pw-title{font-weight:600;font-size:13px;letter-spacing:.01em}' +
       '.pw-tabs{display:flex;gap:2px;margin-left:6px}' +
@@ -270,7 +335,8 @@ window.__ModuleLoader__.load({
       '.pw-spacer{flex:1}' +
       '.pw-badge{font-size:11.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums}' +
       '.pw-body{display:flex;align-items:stretch;flex:1 1 auto;min-height:0;min-width:0}' +
-      '.pw-work{display:flex;flex-direction:column;min-width:0;min-height:0;flex:0 0 auto}' +
+      '.pw-work{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;flex:0 0 auto}' +
+      '.pw-work>.pw-col{flex:1 1 auto;min-height:0}' +
       '.pw-divider{position:relative;z-index:2;flex:0 0 8px;cursor:col-resize;touch-action:none;background:transparent;outline:none}' +
       '.pw-divider:after{content:"";position:absolute;left:3px;top:0;bottom:0;width:2px;background:var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-divider:hover:after,.pw-divider:focus-visible:after{background:var(--dsw-alias-brand-primary,#2b5cff)}' +
@@ -543,6 +609,16 @@ window.__ModuleLoader__.load({
             if (typeof data.selector !== 'string' || data.selector.length === 0 || data.selector.length > 2000) return
             if (typeof data.tag !== 'string' || data.tag.length > 100) return
             var label = typeof data.label === 'string' ? data.label.slice(0, 90) : ''
+            var elementId = typeof data.id === 'string' ? data.id.slice(0, 200) : ''
+            var attrs = null
+            if (data.attrs !== null && typeof data.attrs === 'object') {
+              attrs = {}
+              Object.keys(data.attrs).slice(0, 16).forEach(function (key) {
+                if (typeof key === 'string' && key.length <= 40 && typeof data.attrs[key] === 'string') {
+                  attrs[key] = data.attrs[key].slice(0, 90)
+                }
+              })
+            }
             var box = null
             if (data.box && typeof data.box === 'object') {
               var candidate = data.box
@@ -550,7 +626,7 @@ window.__ModuleLoader__.load({
                 box = { left: candidate.left, top: candidate.top, width: candidate.width, height: candidate.height }
               }
             }
-            props.onPick({ selector: data.selector, tag: data.tag, label: label, box: box })
+            props.onPick({ selector: data.selector, tag: data.tag, label: label, id: elementId, attrs: attrs, box: box })
           }
           window.addEventListener('message', onMessage)
           return function () {
@@ -1001,6 +1077,7 @@ window.__ModuleLoader__.load({
     /** The split canvas/PRD workbench page. */
     function WorkbenchPage(props) {
       installStyle()
+      if (props !== null && props !== undefined && typeof props.sessionId === 'string' && props.sessionId !== '') currentSessionId = props.sessionId
       var snapshot = useStore(store)
       var viewState = useStore(view)
       var layout = useState({ x: 48, y: 44, width: 0, height: 0 })
@@ -1075,32 +1152,30 @@ window.__ModuleLoader__.load({
 
       /** Map a pick inside the frame to a PRD section and focus it. */
       var onPick = function (picked) {
-        var matched = null
-        for (var index = 0; index < route.prd.length; index += 1) {
-          var section = route.prd[index]
-          var hit = section.anchors.some(function (anchor) {
-            return anchor === picked.selector || picked.selector.indexOf(anchor) >= 0
-          })
-          if (hit) {
-            matched = section
-            break
-          }
-        }
-        if (matched === null && route.prd.length > 0) {
-          var needle = (picked.label || '').slice(0, 12)
-          if (needle !== '') {
-            for (var second = 0; second < route.prd.length; second += 1) {
-              if (route.prd[second].body.indexOf(needle) >= 0) {
-                matched = route.prd[second]
-                break
-              }
-            }
-          }
-        }
+        var matched = findPrdSection(route, picked)
         setView({
           selection: picked,
           focusedPrdId: matched === null ? null : matched.id,
         })
+      }
+
+      /** 把「元素标识 + 对应 PRD 条款」作为上下文塞进原生草稿。 */
+      var sendSelectionToModel = function () {
+        var picked = viewState.selection
+        if (picked === null) return
+        var inputActions = props.inputActions
+        if (!inputActions || typeof inputActions.setDraft !== 'function') {
+          store.error = '当前宿主未提供原生草稿接口，无法把选中元素带入对话。'
+          emit(store)
+          return
+        }
+        var text =
+          '请按“PRD 是唯一权威”的流程处理画布上选中的这个元素：\n' +
+          describePick(route, picked) + '\n' +
+          '路由：' + route.path + '（' + route.width + '×' + route.height + '）\n' +
+          syncRuleText()
+        inputActions.setDraft(text)
+        if (typeof props.openView === 'function') props.openView('chat', '')
       }
 
       return h(
@@ -1136,7 +1211,15 @@ window.__ModuleLoader__.load({
           ),
           h('span', { className: 'pw-spacer' }),
           viewState.selection !== null
-            ? h('span', { className: 'pw-badge', title: viewState.selection.selector }, '选中 ' + viewState.selection.selector)
+            ? h(
+                'button',
+                {
+                  className: 'pw-btn pw-pickchip',
+                  title: '把元素标识与对应 PRD 条款一起作为上下文发给模型',
+                  onClick: function () { sendSelectionToModel() },
+                },
+                '选中 ' + viewState.selection.selector + ' · 发给模型',
+              )
             : null,
           h('button', { className: 'pw-btn', title: '返回原生聊天视图', onClick: function () { if (typeof props.openView === 'function') props.openView('chat', '') } }, '原生对话'),
           h('span', { className: 'pw-save-status', role: 'status', 'aria-live': 'polite', 'data-error': snapshot.error ? '1' : undefined }, snapshot.error ? '保存失败' : snapshot.saving ? '保存中…' : snapshot.saveTimerPending || snapshot.dirty ? '未保存' : snapshot.notice || '已保存'),
@@ -1188,7 +1271,7 @@ window.__ModuleLoader__.load({
                     emit(store)
                     return
                   }
-                  var text = '请根据原型区域补充需求：\n路由：' + route.path + '\n视口坐标（CSS px）：x=' + rect.x + ', y=' + rect.y + ', width=' + rect.width + ', height=' + rect.height + '\n注意：未附带截图。'
+                  var text = '请根据原型区域补充需求：\n路由：' + route.path + '\n视口坐标（CSS px）：x=' + rect.x + ', y=' + rect.y + ', width=' + rect.width + ', height=' + rect.height + '\n注意：未附带截图。\n' + syncRuleText()
                   inputActions.setDraft(text)
                   if (typeof props.openView === 'function') props.openView('chat', '')
                   setView({ region: null, mode: 'off' })
@@ -1349,7 +1432,16 @@ window.__ModuleLoader__.load({
         ctx.effect(function () {
           return ctx.slots.inject('conversation.view', function () {
             return ctx.slots.register(
-              { name: 'conversation.view', id: NS, order: 1, label: '原型工作台' },
+              {
+                name: 'conversation.view',
+                id: NS,
+                order: 1,
+                label: '原型工作台',
+                inject: function (sessionId) {
+                  if (typeof sessionId === 'string' && sessionId !== '') currentSessionId = sessionId
+                  return { sessionId: sessionId }
+                },
+              },
               WorkbenchPage,
             )
           })

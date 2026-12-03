@@ -20,7 +20,7 @@ curl -s http://127.0.0.1:<web-port>/prototype-workbench/api/health
 
 ## 结构
 
-- `index.js` — Host 半边：`webServer` 前缀路由读写 `$DSH_HOME/prototype-workbench/state.json`；注册 `prototype_apply`、`delegate_to_specialist` 两个工具。
+- `index.js` — Host 半边：`webServer` 前缀路由读写 `<workspaceRoot>/.prototype-workbench/state.json`（每个工作区一份，解析不到时退回 `$DSH_HOME/prototype-workbench`）；注册 `update_prd`、`update_prototype`、`get_prototype_context`、`prototype_apply`、`delegate_to_specialist` 五个工具，并用 `systemPrompt.section({ order: 8500 })` 注入「PRD 是唯一事实源」策略。
 - `client.js` — 浏览器半边：注册 `conversation.view` 工作台视图、会话 View“更多”菜单的显式入口、画布对象、PRD 联动及 `sidebarRight` 只读对话历史页签；保留宿主原生 composer。
 - `cordis.patch.yml` — bundle 补丁；`locale/` — 插件元信息；`docs/DETAIL.md` — 面板与数据流说明。
 - `.deepseek-harness/` — 会话记忆与逐轮日志，是对话记录的权威副本，随仓库同步，**不要删**。
@@ -32,8 +32,11 @@ curl -s http://127.0.0.1:<web-port>/prototype-workbench/api/health
 3. `client.js` 中插件自有槽位 key/id 使用包名 `@local/dsh-prototype-workbench`；会话工作台注册在 `conversation.view`，不得覆盖 `main:conversation` 或宿主 composer。
 4. 画布必须是**可定位对象**（draggable iframe），不要退化成铺满中栏的 iframe。
 5. 文件删除在 DSH 的 workspace-write 沙箱下会被拒；清理文件需要一次性 `danger-full-access` 授权。
+6. **改 Host 半边（`index.js`）不会热更新**：加/改的 HTTP 路由会 404、新工具不出现，必须重启 DSH。只有 `client.js` 能靠 Ctrl+R 生效。判断某个行为是 Host 还是 Client 的，先看它是否需要重启。
 
 ## 当前状态
 
-- 已可用：会话 `conversation.view` 工作台、宿主原生底部 composer、右侧只读历史页签、画布左上悬浮可折叠路由树（最多 10 层）、画布/PRD 初始 50/50 且支持拖拽与键盘调宽、AI Host 工具、revision 数据写入、区域矩形选取并附到 PRD 或复制坐标到原生草稿；Host 自动化测试通过。
-- 限制：当前 Client 未公开 sandbox iframe 截图捕获接口，因此区域只保存坐标，不附截图；改完 `client.js` 需 Ctrl+R。
+- 已可用：会话 `conversation.view` 工作台、宿主原生底部 composer、右侧只读历史页签、画布左上悬浮可折叠路由树（最多 10 层）、画布/PRD 初始 50/50 且支持拖拽与键盘调宽、画布点选把「元素 selector/id/data-* + 命中的 PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写进原生草稿、区域矩形选取、revision 数据写入。
+- 数据：每个工作区一份 `.prototype-workbench/state.json`（自动新建目录；旧全局文档迁移一次）。单一事实源策略同时写进工具描述和 `systemPrompt.section`。
+- 测试：`node --test "test/*.test.js"` 覆盖文档位置、Markdown PRD 解析、HTML 片段替换、五个工具的注册与读写闭环（16 项）。
+- 限制：当前 Client 未公开 sandbox iframe 截图捕获接口，因此区域只保存坐标，不附截图；改完 `client.js` 需 Ctrl+R，改完 `index.js` 需重启 DSH。

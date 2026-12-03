@@ -23,8 +23,15 @@ const NAME = 'dsh-prototype-workbench'
 const PREFIX = '/prototype-workbench'
 
 /**
- * Resolve the plugin's own data directory. Mirrors `dshHomePath` without
- * importing it: `$DSH_HOME` when the host sets it, `~/.dsh` otherwise.
+ * Folder owned by this plugin *inside each workspace*. The path is fixed and
+ * relative on purpose: every workspace carries its own prototype document, so
+ * the same plugin can be open in several workspaces without bleeding state.
+ */
+const DATA_SUBDIR = '.prototype-workbench'
+
+/**
+ * Resolve the legacy, install-wide data directory. Only used as a fallback
+ * (no session available) and as the migration source for older documents.
  * @returns {string} absolute directory path.
  */
 function dataDir() {
@@ -32,10 +39,77 @@ function dataDir() {
   return join(home, 'prototype-workbench')
 }
 
-/** @returns {string} absolute path of the workbench document. */
+/** @returns {string} absolute path of the legacy install-wide document. */
 function statePath() {
   return join(dataDir(), 'state.json')
 }
+
+/**
+ * @param {string | null | undefined} root - workspace root, when known.
+ * @returns {{ dir: string, file: string }} where this workspace's document lives.
+ */
+function workspacePaths(root) {
+  const dir = typeof root === 'string' && root !== '' ? join(root, DATA_SUBDIR) : dataDir()
+  return { dir, file: join(dir, 'state.json') }
+}
+
+/** The document location used when no session/workspace can be resolved. */
+function globalPaths() {
+  return workspacePaths(null)
+}
+
+/**
+ * Resolve the workspace root that owns a session.
+ *
+ * `workingDirectory` is the service the model itself sees as its cwd and it
+ * follows `cd`, so it wins; `sandboxPolicy` and the session header are only
+ * fallbacks because they keep the directory the session was created in.
+ *
+ * @param {{ get: (name: string) => any }} scope - Cordis scope with services.
+ * @param {string | null | undefined} sessionId - session id from the request.
+ * @returns {string | null} absolute workspace root, or null when unknown.
+ */
+function workspaceRootForSession(scope, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return null
+  let session
+  try {
+    session = scope.get('sessions')?.get?.(sessionId)
+  } catch {
+    session = undefined
+  }
+  if (session === undefined || session === null) return null
+  try {
+    const root = scope.get('workingDirectory')?.get?.(session)
+    if (typeof root === 'string' && root !== '') return root
+  } catch {
+    /* fall through to the conservative sources */
+  }
+  try {
+    const root = scope.get('sandboxPolicy')?.resolve?.({ session })?.workspaceRoot
+    if (typeof root === 'string' && root !== '') return root
+  } catch {
+    /* ignore */
+  }
+  const header = session.header
+  return typeof header?.cwd === 'string' && header.cwd !== '' ? header.cwd : null
+}
+
+/**
+ * Resolve the per-workspace document location for a running tool call.
+ * @param {{ get: (name: string) => any }} scope - Cordis scope with services.
+ * @param {{ agent?: unknown, signal?: AbortSignal }} exec - tool execution context.
+ * @returns {Promise<{ dir: string, file: string }>} where to read/write the document.
+ */
+async function pathsForAgent(scope, exec) {
+  try {
+    const root = await scope.get('workingDirectory')?.ensure?.(exec.agent, exec.signal)
+    if (typeof root === 'string' && root !== '') return workspacePaths(root)
+  } catch {
+    /* a missing directory service just means "use the legacy location" */
+  }
+  return globalPaths()
+}
+
 
 /** The empty document a fresh profile starts from. */
 function emptyDocument() {
@@ -225,15 +299,40 @@ export function normaliseDocument(value) {
 }
 
 /**
+ * Copy the install-wide document into a workspace the first time that workspace
+ * is opened, so existing prototypes survive the move to per-workspace storage.
+ * @param {{ dir: string, file: string }} paths - target location.
+ * @returns {Promise<object | null>} the migrated document, or null when there is nothing to migrate.
+ */
+async function migrateLegacyDocument(paths) {
+  if (paths.dir === dataDir()) return null
+  let raw
+  try {
+    raw = await readFile(statePath(), 'utf8')
+  } catch {
+    return null
+  }
+  try {
+    const document = normaliseDocument(JSON.parse(raw))
+    await mkdir(paths.dir, { recursive: true })
+    await writeFile(paths.file, JSON.stringify(document, null, 2), 'utf8')
+    return document
+  } catch {
+    return null
+  }
+}
+
+/**
  * Read the workbench document, tolerating a first run and a corrupt file.
+ * @param {{ dir: string, file: string }} [paths] - workspace document location.
  * @returns {Promise<object>} the current document.
  */
-async function readDocument() {
+async function readDocument(paths = globalPaths()) {
   try {
-    const raw = await readFile(statePath(), 'utf8')
+    const raw = await readFile(paths.file, 'utf8')
     return normaliseDocument(JSON.parse(raw))
   } catch {
-    return emptyDocument()
+    return (await migrateLegacyDocument(paths)) ?? emptyDocument()
   }
 }
 
@@ -251,10 +350,10 @@ function serializeWrite(operation) {
   return pending
 }
 
-async function persistDocument(value, previousRevision = 0) {
+async function persistDocument(value, previousRevision = 0, paths = globalPaths()) {
   const document = normaliseDocument(value)
   document.revision = Math.max(document.revision, previousRevision) + 1
-  const file = statePath()
+  const file = paths.file
   await mkdir(dirname(file), { recursive: true })
   const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
   await writeFile(temporary, JSON.stringify(document, null, 2), 'utf8')
@@ -263,16 +362,16 @@ async function persistDocument(value, previousRevision = 0) {
 }
 
 /** Legacy whole-document save, kept for existing clients. */
-function writeDocument(value) {
+function writeDocument(value, paths = globalPaths()) {
   return serializeWrite(async () => {
-    const current = await readDocument()
+    const current = await readDocument(paths)
     const incoming = typeof value === 'object' && value !== null ? /** @type {Record<string, unknown>} */ (value) : {}
     if (Number.isSafeInteger(incoming.revision) && Number(incoming.revision) < current.revision) {
       const error = new Error(`stale workbench revision: expected at least ${current.revision}`)
       error.statusCode = 409
       throw error
     }
-    return persistDocument(value, current.revision)
+    return persistDocument(value, current.revision, paths)
   })
 }
 
@@ -338,7 +437,7 @@ function validateEvidenceInput(evidence) {
 }
 
 /** Shared Host operation path for tool and HTTP Client mutations. */
-export async function applyAction(action, input, attachments) {
+export async function applyAction(action, input, attachments, paths = globalPaths()) {
   if (!['apply', 'create-route', 'attach-image', 'attach-region', 'save-image'].includes(action)) throw invalid('unsupported action')
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('action input must be an object')
   const stagedEvidence = action === 'apply' ? validateEvidenceInput(input.evidence ?? []) : []
@@ -358,7 +457,7 @@ export async function applyAction(action, input, attachments) {
   }
 
   return serializeWrite(async () => {
-    const document = await readDocument()
+    const document = await readDocument(paths)
     let targetRoute
     let updated = []
     if (action === 'attach-image' || action === 'attach-region') {
@@ -458,7 +557,7 @@ export async function applyAction(action, input, attachments) {
       const ref = await attachments.saveImage(attachmentInput(stagedImage))
       return { ok: true, attachment: ref, revision: document.revision }
     }
-    const saved = await persistDocument(document, document.revision)
+    const saved = await persistDocument(document, document.revision, paths)
     return { ok: true, routeId: targetRoute.id, width: targetRoute.width, height: targetRoute.height, updated, document: saved }
   })
 }
@@ -481,12 +580,133 @@ function defaultRoute(ctx) {
 }
 
 /**
+ * Render PRD sections as the Markdown a model can read and re-emit.
+ * @param {Array<object>} sections - normalised PRD sections.
+ * @returns {string} markdown text.
+ */
+function prdToMarkdown(sections) {
+  if (!Array.isArray(sections) || sections.length === 0) return '_(no PRD sections yet)_'
+  return sections
+    .map((section) => {
+      const anchors = Array.isArray(section.anchors) && section.anchors.length > 0 ? `\n锚点：${section.anchors.join(', ')}` : ''
+      return `## ${section.title}\n\n${section.body}${anchors}`
+    })
+    .join('\n\n')
+}
+
+/** @param {string} title - section title. @returns {string} a stable id. */
+function sectionId(title, index) {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+  return `prd-${slug === '' ? index + 1 : slug}`
+}
+
+/**
+ * Parse a Markdown PRD document into sections. Every `## Title` starts a
+ * section; a trailing `锚点：a, b` line becomes `anchors`.
+ * @param {string} content - markdown text.
+ * @returns {Array<object>} sections accepted by `validatePrd`.
+ */
+function parsePrdMarkdown(content) {
+  const text = String(content)
+  const heading = /^##[ \t]+(.+)$/gm
+  const marks = []
+  for (let match = heading.exec(text); match !== null; match = heading.exec(text)) {
+    marks.push({ start: match.index, end: match.index + match[0].length, title: match[1].trim() })
+  }
+  const sections = []
+  for (const [index, mark] of marks.entries()) {
+    if (mark.title === '') continue
+    const stop = index + 1 < marks.length ? marks[index + 1].start : text.length
+    const body = text.slice(mark.end, stop)
+    const anchors = []
+    const bodyLines = []
+    for (const line of body.split(/\r?\n/)) {
+      const anchorMatch = /^\s*锚点\s*[：:]\s*(.+)$/.exec(line)
+      if (anchorMatch !== null) {
+        anchors.push(...anchorMatch[1].split(',').map((item) => item.trim()).filter((item) => item !== ''))
+        continue
+      }
+      bodyLines.push(line)
+    }
+    sections.push({
+      id: sectionId(mark.title, sections.length),
+      title: mark.title.slice(0, 1000),
+      body: bodyLines.join('\n').trim(),
+      anchors,
+    })
+  }
+  if (sections.length === 0) throw invalid('content must contain at least one "## Title" section')
+  return sections
+}
+
+/** Escape a literal for use inside a RegExp. */
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Replace the inner HTML of the element carrying `id`. Container elements only:
+ * the scan counts matching start/end tags, so a void tag would not close.
+ * @param {string} html - current document.
+ * @param {string} id - element id, without the leading `#`.
+ * @param {string} fragment - replacement inner HTML.
+ * @returns {string} the patched document.
+ */
+function replaceElementInner(html, id, fragment) {
+  const openPattern = new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*\\bid\\s*=\\s*["']${escapeRegExp(id)}["'][^>]*>`, 'i')
+  const match = openPattern.exec(html)
+  if (match === null) throw invalid(`element #${id} not found in the route HTML`)
+  const tag = match[1]
+  const innerStart = match.index + match[0].length
+  const scan = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi')
+  scan.lastIndex = innerStart
+  let depth = 1
+  let token = scan.exec(html)
+  while (token !== null) {
+    if (token[1] === '/') depth -= 1
+    else if (!/\/>$/.test(token[0])) depth += 1
+    if (depth === 0) return html.slice(0, innerStart) + fragment + html.slice(token.index)
+    token = scan.exec(html)
+  }
+  throw invalid(`element #${id} is not closed; pass the complete document instead`)
+}
+
+/**
+ * Build the next document out of either a full document or a targeted fragment.
+ * @param {string} current - current route HTML.
+ * @param {{ html?: unknown, html_fragment?: unknown, selector?: unknown }} args - tool arguments.
+ * @returns {string} the next route HTML.
+ */
+function nextRouteHtml(current, args) {
+  if (typeof args.html === 'string' && args.html.trim() !== '') {
+    if (args.html.length > MAX_HTML_CHARS) throw invalid(`html must be at most ${MAX_HTML_CHARS} characters`)
+    if (!/<html[\s>]/i.test(args.html) && !/<body[\s>]/i.test(args.html)) throw invalid('html must be a complete document or at least contain <body>')
+    return args.html
+  }
+  const fragment = requireString(args.html_fragment, 'html_fragment', MAX_HTML_CHARS)
+  const selector = typeof args.selector === 'string' ? args.selector.trim() : ''
+  if (selector === '' || selector === 'body') {
+    const open = current.search(/<body[^>]*>/i)
+    const close = current.search(/<\/body\s*>/i)
+    if (open < 0 || close < 0) throw invalid('route HTML has no <body>; pass the complete document instead')
+    const start = current.indexOf('>', open) + 1
+    return current.slice(0, start) + fragment + current.slice(close)
+  }
+  if (!selector.startsWith('#') || selector.length < 2) throw invalid('selector must be "#elementId" or "body"')
+  return replaceElementInner(current, selector.slice(1), fragment)
+}
+
+/**
  * Register the two agent-facing tools. Both are optional: a profile without the
  * tools or subagent service still gets the whole workbench UI.
  * @param {import('@deepseek-ai/cordis').Context} ctx - host context.
  */
 function registerTools(ctx) {
-  ctx.inject(['tools'], (scope) => {
+  ctx.inject(['tools', 'workingDirectory'], (scope) => {
     const tools = scope.get('tools')
     if (tools === undefined || typeof tools.register !== 'function') return
 
@@ -565,7 +785,7 @@ function registerTools(ctx) {
           const result = await applyAction(args.action === 'create-route' ? 'create-route' : 'apply', {
             ...args,
             ...(args.createRoute === true ? { addRoute: true } : {}),
-          }, ctx.get('attachments'))
+          }, ctx.get('attachments'), await pathsForAgent(scope, exec))
           const { document: _document, ...toolResult } = result
           return toolResult
         },
@@ -574,7 +794,7 @@ function registerTools(ctx) {
     }, 'prototype-workbench: prototype_apply tool')
   })
 
-  ctx.inject(['tools'], (scope) => {
+  ctx.inject(['tools', 'workingDirectory'], (scope) => {
     const tools = scope.get('tools')
     const subagents = scope.get('subagents')
     if (tools === undefined || typeof tools.register !== 'function') return
@@ -620,7 +840,7 @@ function registerTools(ctx) {
           const parent = exec.agent
           if (parent === undefined) throw new Error('delegate_to_specialist: no calling agent')
           exec.signal.throwIfAborted()
-          const document = await readDocument()
+          const document = await readDocument(await pathsForAgent(scope, exec))
           const wanted = typeof args.route === 'string' && args.route !== '' ? args.route : document.activeRouteId
           const route = document.routes.find((item) => item.id === wanted) ?? document.routes[0]
           const brief = [
@@ -662,6 +882,194 @@ function registerTools(ctx) {
       })
       return () => dispose()
     }, 'prototype-workbench: delegate_to_specialist tool')
+  })
+
+  ctx.inject(['tools', 'workingDirectory'], (scope) => {
+    const tools = scope.get('tools')
+    if (tools === undefined || typeof tools.register !== 'function') return
+
+    scope.effect(() => {
+      const dispose = tools.register({
+        name: 'update_prd',
+        description:
+          'Write the authoritative PRD of a prototype route. The PRD is the single source of truth for business logic; the canvas HTML is only its visual rendering. For any interaction change call update_prd first, then update_prototype for the same route — never the other way round, and never a visual-only edit without a matching PRD clause. Use the "sections" array for a full replacement, or "content" Markdown where each "## Title" starts a section.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            route: { type: 'string', description: 'Route id. Defaults to the active route.' },
+            sections: {
+              type: 'array',
+              description: 'Full replacement list of PRD sections; at most 500.',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  id: { type: 'string', description: 'Stable section id.' },
+                  title: { type: 'string', description: 'Section title, rendered as the card heading.' },
+                  body: { type: 'string', description: 'Section body: the rule, state machine or acceptance criteria.' },
+                  anchors: { type: 'array', items: { type: 'string' }, description: 'CSS selectors or element ids this clause governs.' },
+                },
+                required: ['id', 'title', 'body'],
+              },
+            },
+            content: { type: 'string', description: 'Markdown PRD; each "## Title" line starts a section, an optional "锚点：a, b" line sets anchors.' },
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['ok', 'routeId', 'sectionCount', 'revision'],
+            properties: {
+              ok: { type: 'boolean' },
+              routeId: { type: 'string' },
+              sectionCount: { type: 'number' },
+              revision: { type: 'number' },
+            },
+          },
+          render: (_args, value) =>
+            [{ type: 'text', text: `PRD of route "${value.routeId}" updated: ${value.sectionCount} section(s), revision ${value.revision}. Next step: call update_prototype for the same route.` }],
+          presentationMeta: (_args, value) => ({ kind: 'update_prd', routeId: value.routeId }),
+        },
+        isConcurrencySafe: () => false,
+        execute: async (args, exec) => {
+          exec.signal.throwIfAborted()
+          const paths = await pathsForAgent(scope, exec)
+          const saved = await serializeWrite(async () => {
+            const document = await readDocument(paths)
+            const wanted = typeof args.route === 'string' && args.route !== '' ? args.route : document.activeRouteId
+            const route = document.routes.find((item) => item.id === wanted)
+            if (route === undefined) throw invalid(`route not found: ${wanted}`)
+            route.prd = Array.isArray(args.sections)
+              ? validatePrd(args.sections)
+              : parsePrdMarkdown(requireString(args.content, 'content', 200000))
+            document.activeRouteId = route.id
+            const result = await persistDocument(document, document.revision, paths)
+            return { ok: true, routeId: route.id, sectionCount: route.prd.length, revision: result.revision }
+          })
+          return saved
+        },
+      })
+      return () => dispose()
+    }, 'prototype-workbench: update_prd tool')
+
+    scope.effect(() => {
+      const dispose = tools.register({
+        name: 'update_prototype',
+        description:
+          'Write the canvas HTML of a prototype route. Always run update_prd first for the same change: the PRD carries the rule, this HTML only renders it. Pass "html" as the complete document, or "html_fragment" with "selector" ("body" or "#elementId") to replace just that element\'s inner HTML.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            route: { type: 'string', description: 'Route id. Defaults to the active route.' },
+            html: { type: 'string', description: 'Complete <!doctype html> document for the route canvas.' },
+            html_fragment: { type: 'string', description: 'Inner HTML replacement for the element named by selector.' },
+            selector: { type: 'string', description: '"body" or "#elementId"; required when html_fragment is used.' },
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['ok', 'routeId', 'length', 'revision'],
+            properties: {
+              ok: { type: 'boolean' },
+              routeId: { type: 'string' },
+              length: { type: 'number' },
+              revision: { type: 'number' },
+            },
+          },
+          render: (_args, value) => [{ type: 'text', text: `route "${value.routeId}" HTML updated (${value.length} chars), revision ${value.revision}. PRD and canvas are now in sync.` }],
+          presentationMeta: (_args, value) => ({ kind: 'update_prototype', routeId: value.routeId }),
+        },
+        isConcurrencySafe: () => false,
+        execute: async (args, exec) => {
+          exec.signal.throwIfAborted()
+          const paths = await pathsForAgent(scope, exec)
+          const result = await serializeWrite(async () => {
+            const document = await readDocument(paths)
+            const wanted = typeof args.route === 'string' && args.route !== '' ? args.route : document.activeRouteId
+            const route = document.routes.find((item) => item.id === wanted)
+            if (route === undefined) throw invalid(`route not found: ${wanted}`)
+            route.html = nextRouteHtml(route.html, args)
+            document.activeRouteId = route.id
+            const saved = await persistDocument(document, document.revision, paths)
+            return { ok: true, routeId: route.id, length: route.html.length, revision: saved.revision }
+          })
+          return result
+        },
+      })
+      return () => dispose()
+    }, 'prototype-workbench: update_prototype tool')
+
+    scope.effect(() => {
+      const dispose = tools.register({
+        name: 'get_prototype_context',
+        description:
+          'Read the current prototype before editing it instead of guessing: returns the route list, the active route viewport, its complete HTML and its PRD as Markdown. Call it before update_prd / update_prototype when you do not already know the exact current content.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            route: { type: 'string', description: 'Route id. Defaults to the active route.' },
+            includeHtml: { type: 'boolean', description: 'Include the full route HTML. Defaults to true.' },
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['routeId', 'path', 'width', 'height', 'prd', 'routes'],
+            properties: {
+              routeId: { type: 'string' },
+              path: { type: 'string' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+              prd: { type: 'string' },
+              html: { type: 'string' },
+              routes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            },
+          },
+          render: (_args, value) => [
+            {
+              type: 'text',
+              text: [
+                `route: ${value.routeId} (${value.path}) ${value.width}x${value.height}`,
+                '',
+                '## Routes',
+                ...value.routes.map((route) => `- ${route.id} — ${route.name} — ${route.path}`),
+                '',
+                '## PRD',
+                value.prd,
+                '',
+                '## HTML',
+                value.html ?? '(omitted)',
+              ].join('\n'),
+            },
+          ],
+        },
+        isConcurrencySafe: () => true,
+        execute: async (args, exec) => {
+          exec.signal.throwIfAborted()
+          const document = await readDocument(await pathsForAgent(scope, exec))
+          const wanted = typeof args.route === 'string' && args.route !== '' ? args.route : document.activeRouteId
+          const route = document.routes.find((item) => item.id === wanted)
+          if (route === undefined) throw invalid(`route not found: ${wanted}`)
+          return {
+            routeId: route.id,
+            path: route.path,
+            width: route.width,
+            height: route.height,
+            prd: prdToMarkdown(route.prd),
+            ...(args.includeHtml === false ? {} : { html: route.html }),
+            routes: document.routes.map((item) => ({ id: item.id, name: item.name, path: item.path, ...(item.parentRouteId ? { parentRouteId: item.parentRouteId } : {}) })),
+          }
+        },
+      })
+      return () => dispose()
+    }, 'prototype-workbench: get_prototype_context tool')
   })
 }
 
@@ -713,15 +1121,21 @@ function registerRoutes(ctx) {
           handler: async (request, response) => {
             const url = new URL(request.url ?? '/', 'http://localhost')
             const path = url.pathname
+            const sessionId = url.searchParams.get('sessionId')
+            const paths = workspacePaths(workspaceRootForSession(scope, sessionId))
             try {
               if (path === `${PREFIX}/api/state`) {
                 if (request.method === 'GET') {
-                  sendJson(response, 200, await readDocument())
+                  sendJson(response, 200, await readDocument(paths))
                   return
                 }
                 if (request.method === 'PUT' || request.method === 'POST') {
                   const body = await readBody(request)
-                  sendJson(response, 200, await writeDocument(JSON.parse(body)))
+                  const payload = JSON.parse(body)
+                  const bodyPaths = typeof payload?.sessionId === 'string'
+                    ? workspacePaths(workspaceRootForSession(scope, payload.sessionId))
+                    : paths
+                  sendJson(response, 200, await writeDocument(payload, bodyPaths))
                   return
                 }
                 sendJson(response, 405, { error: 'method not allowed' })
@@ -735,12 +1149,21 @@ function registerRoutes(ctx) {
                 const body = await readBody(request)
                 const payload = JSON.parse(body)
                 const action = requireString(payload.action, 'action', 40)
-                const result = await applyAction(action, payload, ctx.get('attachments'))
+                const actionPaths = typeof payload.sessionId === 'string'
+                  ? workspacePaths(workspaceRootForSession(scope, payload.sessionId))
+                  : paths
+                const result = await applyAction(action, payload, ctx.get('attachments'), actionPaths)
                 sendJson(response, 200, result)
                 return
               }
               if (path === `${PREFIX}/api/health`) {
-                sendJson(response, 200, { ok: true, name: NAME, dataDir: dataDir() })
+                sendJson(response, 200, {
+                  ok: true,
+                  name: NAME,
+                  dataDir: paths.dir,
+                  workspaceRoot: workspaceRootForSession(scope, sessionId),
+                  legacyDir: dataDir(),
+                })
                 return
               }
               sendJson(response, 404, { error: 'not found' })
@@ -751,6 +1174,42 @@ function registerRoutes(ctx) {
           },
         }),
       'prototype-workbench: api routes',
+    )
+  })
+}
+
+/** ‖ The single-source-of-truth contract the agent must follow for prototypes. */
+const PROMPT_POLICY = `## Prototype workbench: PRD is the single source of truth
+
+The PRD of a route is the only authoritative description of its business logic. The canvas HTML is merely the visual rendering of that PRD; it is never the source of truth.
+
+- Every prototype change must trace back to a PRD clause. If no clause covers it, write one first.
+- Every interaction the PRD describes must exist in the canvas HTML. If the PRD states a state, feedback or validation rule, the HTML must show it.
+- When a user asks to change an interaction, a flow, a state or a validation rule (not purely cosmetic pixels), make the change as a pair:
+  1. call \`update_prd\` to add or revise the governing clause;
+  2. then call \`update_prototype\` to make the canvas match it.
+  Two steps, never split, never reversed. A visual-only edit of behaviour is a defect.
+- When a canvas element is selected, the user message carries its selector/id/data attributes plus the matching PRD clause: treat that clause as the requirement you are editing, and keep the two in sync.
+- If you do not know the current content, call \`get_prototype_context\` instead of guessing.`
+
+/**
+ * Inject the single-source-of-truth contract into every agent turn. The section
+ * is static so the prompt prefix stays cache-stable; it is skipped when no agent
+ * is attached (non-agent scopes).
+ * @param {import('@deepseek-ai/cordis').Context} ctx - host context.
+ */
+function registerSystemPrompt(ctx) {
+  ctx.inject(['systemPrompt'], (scope) => {
+    const systemPrompt = scope.get('systemPrompt')
+    if (systemPrompt === undefined || typeof systemPrompt.section !== 'function') return
+    scope.effect(
+      () =>
+        systemPrompt.section({
+          name: 'prototype-workbench:single-source',
+          order: 8500,
+          text: (context) => (context === undefined || context === null || context.agent === undefined ? '' : PROMPT_POLICY),
+        }),
+      'prototype-workbench: single source of truth policy',
     )
   })
 }
@@ -768,5 +1227,17 @@ export const inject = ['webServer']
 export function apply(ctx) {
   registerRoutes(ctx)
   registerTools(ctx)
+  registerSystemPrompt(ctx)
   ctx.logger?.info?.('prototype-workbench: host half ready at %s', dataDir())
+}
+
+/** Internals exercised by `test/workbench.test.js`. */
+export const internals = {
+  DATA_SUBDIR,
+  workspacePaths,
+  prdToMarkdown,
+  parsePrdMarkdown,
+  replaceElementInner,
+  nextRouteHtml,
+  PROMPT_POLICY,
 }

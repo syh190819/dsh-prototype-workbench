@@ -15,8 +15,11 @@ pnpm-lock.yaml
 *.local.*
 *.bak
 
-# runtime state stays in $DSH_HOME/prototype-workbench, never in the repo
+# runtime state: each workspace keeps its own document in .prototype-workbench/,
+# which is meant to be committed; the old install-wide copy must never land here
+/prototype-workbench/state.json
 state.json
+!.prototype-workbench/state.json
 
 # editor
 .vscode/

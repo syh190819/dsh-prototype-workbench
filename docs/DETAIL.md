@@ -37,21 +37,36 @@
 5. 对框选区域，浮动操作栏要求明确选择目标 PRD 章节后，才可将坐标作为区域证据写入；成功后顶栏显示目标章节。也可将路由+坐标写入原生聊天草稿（若宿主公开 `inputActions.setDraft`）；不自动发送。保存状态会区分未保存、保存中、成功、失败；失败时提供重试或冲突提示。
 6. 目前没有受支持的 iframe 截图捕获 API，故不附带截图，且保持 iframe sandbox 不变。
 
+### 点选元素 → 带回 PRD 条款
+
+点选除定位之外还要把「改动对象」说清楚，否则模型只会当成纯视觉调整：
+
+1. bridge 除选择器外还回传元素身份：`id`、`name`、`role`、`type`、`aria-label` 与全部 `data-*`（最多 16 个，值截断 80 字符），这些是 HTML 里唯一定位的凭据。
+2. 客户端据此匹配 PRD 章节（先按 `anchors` 精确匹配、再包含匹配、最后按元素文字匹配），把命中的标题、正文与章节锚点一起写进上下文。
+3. 顶栏出现「选中 <selector> · 发给模型」，点击即把「路由 + 视口 + 元素身份 + PRD 条款 + 先 update_prd 再 update_prototype 的同步要求」写入原生草稿；框选区域的草稿同样追加这条同步要求。仍然不自动发送，由用户确认后发出。
+
 ## 路由层级
 
 `routes[]` 可选 `parentRouteId`；未设置的旧路由视作根路由。Host 归一化会清理不存在父级、循环或超出 10 层的层级关系；新建操作会拒绝第 11 层。`prototype_apply` 同样支持 `parentRouteId`。
 
 ## 数据
 
-文档保存在插件自己的数据目录 `$DSH_HOME/prototype-workbench/state.json`，通过 Host 的 `/prototype-workbench/api/state` 读写，不触碰 profile 或会话数据。字段说明见仓库根目录 `README.md`。
+每个**工作区**一份文档：`<workspaceRoot>/.prototype-workbench/state.json`，通过 Host 的 `/prototype-workbench/api/state` 读写，不触碰 profile 或会话数据。目录缺失时自动新建；旧版的全局文档 `$DSH_HOME/prototype-workbench/state.json` 会作为迁移源，第一次读取时复制进当前工作区，之后不再读它。字段说明见仓库根目录 `README.md`。
 
 ## 工具
 
-- `prototype_apply`：写入某条路由的 HTML、视口尺寸或 PRD 章节。
-- `delegate_to_specialist`：把当前路由的尺寸、HTML 与 PRD 章节索引打包交给子 Agent（specialty: prototype / prd / annotation / size-fit；route_scope: current / cross-page）。
+单一事实源：PRD 是业务逻辑的唯一权威，画布 HTML 只是它的渲染。所以写入被拆成一对必须按顺序调用的工具，另有只读上下文工具：
+
+- `update_prd`：写权威 PRD（`sections` 整体替换，或 `content` Markdown，`## 标题` 分节、`锚点：a, b` 声明管辖的 selector）。
+- `update_prototype`：写画布 HTML（完整文档，或 `html_fragment` + `selector` 只替换某元素内部）。
+- `get_prototype_context`：只读返回路由列表、视口、PRD 与 HTML。
+- `prototype_apply`：底层写入，HTML / 尺寸 / PRD / 新增路由。
+- `delegate_to_specialist`：把当前路由的尺寸、HTML 与 PRD 章节索引打包交给子 Agent（specialty: prototype / prd / annotation / size-fit；route_scope: current / cross-page）；`subagents` 服务不存在时不注册。
+
+同一策略还会通过 `systemPrompt.section({ name: 'prototype-workbench:single-source', order: 8500 })` 注入会话系统提示，且只在 `context.agent` 存在时返回正文，避免影响无关会话。
 
 Host action `POST /prototype-workbench/api/action` 与 `prototype_apply` 共用同一操作函数。文档版本 2 使用单调递增 `revision`；图片证据只持久化 Host 附件引用，不在状态 JSON 中存 base64。旧 version 1 文档会迁移读取。
 
 ## 开发约束
 
-Host 半边不能静态 import `@deepseek-ai/*`（profile 解析不到），浏览器半边请求基址用 `document.baseURI`，改完 `client.js` 必须重载窗口。完整说明见 `AGENTS.md`。
+Host 半边不能静态 import `@deepseek-ai/*`（profile 解析不到），浏览器半边请求基址用 `document.baseURI`，改完 `client.js` 必须重载窗口（Ctrl+R）；**改完 `index.js` 必须重启 DSH**，Host 路由与工具注册都不热更新。测试用 `node --test "test/*.test.js"`。完整说明见 `AGENTS.md`。
