@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · 原型工作台</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+         background:#f7f8fb; color:#141922; }
+  .page-header { display:flex; align-items:center; justify-content:space-between;
+                 padding:18px 32px; background:#fff; border-bottom:1px solid #e5e9f0; }
+  .brand { font-size:16px; font-weight:700; }
+  .nav-link { appearance:none; border:0; background:transparent; color:#2b5cff;
+              font-size:14px; font-weight:600; cursor:pointer; padding:8px 12px; }
+  #settings-form { max-width:640px; margin:56px auto; padding:32px; background:#fff;
+                   border:1px solid #e6eaf1; border-radius:16px; }
+  #settings-form h1 { margin:0 0 8px; font-size:28px; }
+  .form-hint { margin:0 0 28px; font-size:14px; color:#5a6472; }
+  .field { margin-bottom:22px; }
+  .field label { display:block; font-size:14px; font-weight:600; margin-bottom:8px; }
+  .field input { width:100%; padding:11px 13px; border:1px solid #d7dde8; border-radius:9px; font-size:14px; }
+  .field input:focus { outline:2px solid #2b5cff; border-color:transparent; }
+  .form-actions { display:flex; gap:12px; align-items:center; }
+  .save-btn { appearance:none; border:0; border-radius:9px; padding:11px 20px; background:#2b5cff;
+              color:#fff; font-size:14px; font-weight:600; cursor:pointer; }
+  .form-status { font-size:13px; color:#4a5566; }
+</style>
+</head>
+<body>
+  <header class="page-header">
+    <span class="brand">原型工作台</span>
+    <button class="nav-link" type="button" data-go="welcome">← 返回欢迎页</button>
+  </header>
+  <form id="settings-form">
+    <h1>偏好设置</h1>
+    <p class="form-hint">演示一个带表单的页面：字段、校验与提交反馈都与右侧 PRD 条款对应。</p>
+    <div class="field">
+      <label for="display-name">显示名称</label>
+      <input id="display-name" name="displayName" type="text" placeholder="请输入名称" required>
+    </div>
+    <div class="field">
+      <label for="notify-email">通知邮箱</label>
+      <input id="notify-email" name="notifyEmail" type="email" placeholder="name@example.com">
+    </div>
+    <div class="form-actions">
+      <button class="save-btn" type="submit" id="save-btn">保存设置</button>
+      <span class="form-status" id="form-status" role="status"></span>
+    </div>
+  </form>
+<script>
+  function go(slug) {
+    try {
+      if (window.parent !== window) {
+        parent.postMessage({ __pw: 1, type: 'navigate', slug: slug }, '*')
+        return
+      }
+    } catch (e) { /* same-origin guard */ }
+    location.href = slug + '.html'
+  }
+  document.querySelectorAll('[data-go]').forEach(function (node) {
+    node.addEventListener('click', function () { go(node.getAttribute('data-go')) })
+  })
+  document.getElementById('settings-form').addEventListener('submit', function (event) {
+    event.preventDefault()
+    var name = document.getElementById('display-name').value.trim()
+    document.getElementById('form-status').textContent = name ? '已保存（演示）' : '请填写显示名称'
+  })
+</script>
+</body>
+</html>

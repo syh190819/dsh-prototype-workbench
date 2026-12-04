@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile, access } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /** Stable identifier shared with the browser half. */
 const NAME = 'dsh-prototype-workbench'
@@ -185,6 +186,18 @@ function resolveInside(baseDir, relative) {
 /** The document location used when no session/workspace can be resolved. */
 function globalPaths() {
   return workspacePaths(null)
+}
+
+/**
+ * Directory of the starter template bundled with the plugin. Unlike workspace
+ * data this is read-only: it is shown when a workspace has no `prototype/`
+ * folder yet, and copied into that folder on the first save.
+ */
+const TEMPLATE_DIR = resolve(fileURLToPath(new URL('./templates/prototype/', import.meta.url)))
+
+/** @returns {{ dir: string, index: string, pages: string }} paths into the bundled template. */
+function templatePaths() {
+  return { dir: TEMPLATE_DIR, index: join(TEMPLATE_DIR, 'index.json'), pages: join(TEMPLATE_DIR, 'pages') }
 }
 
 /**
@@ -812,12 +825,33 @@ async function readDocumentFromIndex(index, paths) {
 }
 
 /**
+ * Read the bundled starter template as a normal document. It is never written
+ * to; a save materialises a copy into the workspace's own `prototype/` folder.
+ * @returns {Promise<object | null>} template document, or null when unavailable.
+ */
+async function readTemplateDocument() {
+  let index
+  try {
+    index = JSON.parse(await readFile(join(TEMPLATE_DIR, 'index.json'), 'utf8'))
+  } catch {
+    return null
+  }
+  const document = await readDocumentFromIndex(index, templatePaths())
+  // Marker for /api/health and tests; normaliseDocument drops it on write.
+  document.isTemplate = true
+  return document
+}
+
+/**
  * First read in a folder without `index.json`: adopt a legacy single file, or
  * claim the install-wide document.
  * @param {{ dir: string, index: string, legacy: string }} paths - workbench folder.
  * @returns {Promise<object>} the current document.
  */
 async function bootstrapDocument(paths) {
+  // Remember whether the workspace has its own folder before any migration
+  // creates one: the starter template is only for the "nothing here yet" case.
+  const folderExists = await exists(paths.dir)
   let legacy
   try {
     legacy = await readLegacyJson(paths.legacy)
@@ -840,7 +874,10 @@ async function bootstrapDocument(paths) {
     const adopted = await adoptHiddenFolder(paths)
     if (adopted !== null) return adopted
   }
-  return (await migrateLegacyDocument(paths)) ?? emptyDocument()
+  const migrated = await migrateLegacyDocument(paths)
+  if (migrated !== null) return migrated
+  if (!folderExists) return (await readTemplateDocument()) ?? emptyDocument()
+  return emptyDocument()
 }
 
 /**
@@ -2384,6 +2421,7 @@ function registerRoutes(ctx) {
                       : { index: target.paths.index, pages: target.paths.pages, evidence: join(target.paths.dir, 'evidence') },
                   warnings: [],
                   warningCount: 0,
+                  template: false,
                 }
                 if (target.paths === null) {
                   sendJson(response, 200, { ...base, ok: false, error: UNRESOLVED_WORKSPACE })
@@ -2392,7 +2430,12 @@ function registerRoutes(ctx) {
                 try {
                   const document = await readDocument(target.paths)
                   const warnings = Array.isArray(document.warnings) ? document.warnings : []
-                  sendJson(response, 200, { ...base, warnings, warningCount: warnings.length })
+                  sendJson(response, 200, {
+                    ...base,
+                    template: document.isTemplate === true,
+                    warnings,
+                    warningCount: warnings.length,
+                  })
                 } catch (error) {
                   sendJson(response, 200, {
                     ...base,
@@ -2491,6 +2534,8 @@ export function apply(ctx) {
 export const internals = {
   DATA_SUBDIR,
   workspacePaths,
+  templatePaths,
+  readTemplateDocument,
   routeStorage,
   readDocument,
   writeDocumentTree,

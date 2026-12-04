@@ -11,6 +11,7 @@
     "./client": "./client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
+    "./templates/prototype/*": "./templates/prototype/*",
     "./icon": "./icon.svg"
   },
   "files": [
@@ -20,6 +21,7 @@
     "locale/*.json",
     "icon.svg",
     "vendor",
+    "templates",
     "docs"
   ],
   "dsh": {

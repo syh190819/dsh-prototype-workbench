@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "revision": 0,
+  "home": "welcome",
+  "activeRouteId": "welcome",
+  "activeTab": "demo",
+  "annotations": [],
+  "routes": [
+    {
+      "id": "welcome",
+      "name": "欢迎页",
+      "path": "/",
+      "width": 1440,
+      "height": 900,
+      "files": {
+        "page": "pages/home-welcome/page.html",
+        "prd": "pages/home-welcome/prd.md"
+      }
+    },
+    {
+      "id": "settings",
+      "name": "设置页",
+      "path": "/settings",
+      "width": 1440,
+      "height": 900,
+      "files": {
+        "page": "pages/settings-settings/page.html",
+        "prd": "pages/settings-settings/prd.md"
+      }
+    }
+  ]
+}

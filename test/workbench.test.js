@@ -119,6 +119,68 @@ describe('workspace document location', () => {
     assert.match(await readFile(join(rootA, internals.DATA_SUBDIR, route.files.page), 'utf8'), /^<!doctype html>/i)
     await assert.rejects(() => readFile(pathsB.index, 'utf8'))
   })
+
+  it('serves the bundled template when a workspace has no prototype folder, without writing files', async () => {
+    const root = await makeRoot()
+    const paths = internals.workspacePaths(root)
+    const document = await internals.readDocument(paths)
+
+    assert.equal(document.isTemplate, true)
+    assert.equal(document.revision, 0)
+    assert.deepEqual(document.routes.map((route) => route.id), ['welcome', 'settings'])
+    assert.equal(document.home, 'welcome')
+    assert.equal(document.activeRouteId, 'welcome')
+    const templateIndex = JSON.parse(await readFile(join(internals.templatePaths().dir, 'index.json'), 'utf8'))
+    for (const route of document.routes) {
+      const files = templateIndex.routes.find((entry) => entry.id === route.id).files
+      assert.match(route.html, /^<!doctype html>/i)
+      assert.ok(route.prd.length >= 10, `${route.id} template should carry the full PRD family set`)
+      const structure = route.prd.find((section) => section.title === '页面结构')
+      assert.ok(structure && structure.anchors.length > 0,
+        `${route.id} template structure section must bind to real selectors`)
+      const pageHtml = await readFile(join(internals.templatePaths().dir, files.page), 'utf8')
+      assert.match(pageHtml, /^<!doctype html>/i)
+      for (const selector of structure.anchors) {
+        const token = selector.startsWith('#') ? `id="${selector.slice(1)}"` : `class="${selector.slice(1)}"`
+        if (selector.startsWith('#')) assert.ok(pageHtml.includes(token), `${route.id} missing ${selector}`)
+        else assert.ok(pageHtml.includes(selector.slice(1)), `${route.id} missing ${selector}`)
+      }
+      assert.match(await readFile(join(internals.templatePaths().dir, files.prd), 'utf8'), /^## /m)
+    }
+    await assert.rejects(() => readFile(paths.index, 'utf8'))
+    await assert.rejects(() => readFile(paths.dir, 'utf8'))
+  })
+
+  it('materialises a workspace copy on first write, then reads from that copy', async () => {
+    const root = await makeRoot()
+    const paths = internals.workspacePaths(root)
+    const template = await internals.readTemplateDocument()
+    assert.ok(template)
+
+    const written = await applyAction('apply', { route: 'welcome', width: 1280, html: '<!doctype html><html><body>edited</body></html>' }, undefined, paths)
+    assert.equal(written.document.isTemplate, undefined)
+    assert.equal(written.document.routes.find((route) => route.id === 'welcome').width, 1280)
+
+    const index = JSON.parse(await readFile(paths.index, 'utf8'))
+    assert.equal(index.routes.some((route) => route.id === 'settings'), true)
+    const stored = await internals.readDocument(paths)
+    assert.equal(stored.isTemplate, undefined)
+    assert.equal(stored.routes.find((route) => route.id === 'welcome').width, 1280)
+    assert.match(await readFile(join(root, internals.DATA_SUBDIR, index.routes.find((route) => route.id === 'settings').files.prd), 'utf8'), /^## 业务场景/m)
+  })
+
+  it('keeps an existing workspace document instead of showing the template', async () => {
+    const root = await makeRoot()
+    const paths = internals.workspacePaths(root)
+    await applyAction('create-route', { routeId: 'own', name: '自有页面', path: '/own' }, undefined, paths)
+    // A real workspace starts from the template on first read, then edits are
+    // layered on top of that copy — the two template routes stay present.
+
+    const document = await internals.readDocument(paths)
+    assert.equal(document.isTemplate, undefined)
+    assert.ok(document.routes.some((route) => route.id === 'own'))
+    assert.ok(document.routes.some((route) => route.id === 'welcome'))
+  })
 })
 
 describe('PRD helpers', () => {
