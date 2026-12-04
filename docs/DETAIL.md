@@ -9,14 +9,9 @@
 - 用户明确提出设计请求后，AI 可调用 `prototype_apply` 写路由/HTML/PRD；Host 工具目前不能主动切换 Client View。AI 应告知用户手动从 View 菜单打开工作台。
 - 要实现点击按钮或 AI 工具后自动打开，需要 DSH 提供公开的会话级 View 导航服务/事件，并确认 Host→当前会话 Client 的寻址语义。
 
-## AI 活动条
+## 底栏
 
-注册在宿主的 `conversation.composer.dock`（list / session 作用域，切换 View 依然挂着），显示在草稿框正上方，用来回答「现在到底在干什么」：
-
-- 数据只用 session 作用域标准 prop：`props.useChat((state) => state.legacy)`，读 `legacy.runningCalls` 与 `legacy.partial.blocks`。不碰宿主私有 store，也不用 `ctx.sessions.binding(...).eventSource` 自己攒事件。
-- 语义复刻宿主 `processActivity()`：有运行中的工具调用 → 「正在使用 <工具名> · <参数摘要>」（参数 JSON 压成一行、截 160 字，并显示「用时」）；否则取最后一个 running assistant step 的 reasoning 里**最后一段非空段落**（按空行切分、去掉 `**`、截 160 字）→「正在分析请求 · …」。
-- 空闲时整条不渲染（返回 `null`），不会留下一条空壳占位。
-- 样式：11px 转圈（`@keyframes pw-act-spin`）+ 渐变色文字微光（`pw-act-shimmer`）+ 右端等宽数字计时，与宿主那两行的视觉语言一致；宿主原生组件本身在 `conversation.chat.flow`（ChatView 私有子树），插件不可复用，只能复刻。
+插件**不再**往 `conversation.composer.dock` 注册任何东西：草稿框上方那行「正在分析请求 / 正在使用 …」由宿主自己渲染，插件再复刻一条会和宿主重复，所以在需求里被去掉了。工作台里要表达「AI 在做什么」，靠的是顶栏右上角的保存提示与原型透出（`store.notice`），不再有第二条状态行。
 
 ## 结构
 

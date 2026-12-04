@@ -316,55 +316,6 @@ window.__ModuleLoader__.load({
       })
     }
 
-  /** The host truncates the running reasoning paragraph at 160 characters. */
-  function lastReasoningParagraph(blocks) {
-    var value = ''
-    if (Array.isArray(blocks)) {
-      for (var index = 0; index < blocks.length; index += 1) {
-        var block = blocks[index]
-        if (block && block.kind === 'reasoning' && typeof block.text === 'string') value = block.text
-      }
-    }
-    var paragraphs = value
-      .split(/\n{2,}/)
-      .map(function (part) { return part.replace(/^\s+|\s+$/g, '') })
-      .filter(function (part) { return part.length > 0 })
-    var last = paragraphs.length > 0 ? paragraphs[paragraphs.length - 1] : ''
-    return last.replace(/\*\*/g, '').slice(0, 160)
-  }
-
-  /** Mirrors the host activity summary: a running tool wins, else the latest reasoning. */
-  function describeActivity(legacy) {
-    if (!legacy) return null
-    var calls = Array.isArray(legacy.runningCalls) ? legacy.runningCalls : []
-    var partial = legacy.partial || null
-    if (calls.length === 0 && partial === null) return null
-    var call = calls.length > 0 ? calls[calls.length - 1] : null
-    var started = call && typeof call.time === 'number' ? call.time : null
-    var detail = ''
-    var label = '正在分析请求'
-    if (call !== null) {
-      label = '正在使用 ' + (typeof call.name === 'string' && call.name.length > 0 ? call.name : '工具')
-      var args = call.args
-      var raw = typeof args === 'string' ? args : args && typeof args === 'object' ? safeJson(args) : ''
-      detail = raw.replace(/\s+/g, ' ').slice(0, 160)
-      if (started === null) started = Date.now()
-    } else {
-      detail = lastReasoningParagraph(partial && partial.blocks)
-    }
-    return { label: label, detail: detail, started: started }
-  }
-
-  function safeJson(value) {
-    try { return JSON.stringify(value) } catch (error) { return '' }
-  }
-
-  function formatElapsed(ms) {
-    var seconds = Math.max(0, Math.floor((ms || 0) / 1000))
-    var minutes = Math.floor(seconds / 60)
-    var rest = seconds % 60
-    return minutes > 0 ? minutes + ' 分 ' + rest + ' 秒' : rest + ' 秒'
-  }
     /**
      * Track one drag gesture for its whole life. Pointer events cover mouse,
      * pen and touch; the extra mouse listeners keep wheel-less fallbacks and older
@@ -809,14 +760,6 @@ window.__ModuleLoader__.load({
       '.pw-selectbar{z-index:10;padding:4px 5px}' +
       '.pw-actionlabel{max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 6px;border-radius:5px;background:rgba(43,92,255,.1);color:#2b5cff;font:10.5px/1.5 ui-monospace,Menlo,Consolas,monospace}' +
       '.pw-actionerror{color:#b42318;font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-      '.pw-actbar{display:flex;align-items:center;gap:7px;max-width:100%;padding:2px 4px 6px;color:var(--dsw-alias-label-secondary,#8b95a3);font-size:12px;line-height:1.5;overflow:hidden}' +
-      '.pw-act-spin{flex:0 0 auto;width:11px;height:11px;border-radius:50%;border:1.5px solid rgba(43,92,255,.25);border-top-color:#2b5cff;animation:pw-act-spin .9s linear infinite}' +
-      '@keyframes pw-act-spin{to{transform:rotate(360deg)}}' +
-      '.pw-act-label{flex:0 0 auto;background:linear-gradient(90deg,#8b95a3,#2b5cff,#8b95a3);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:pw-act-shimmer 2.4s ease-in-out infinite}' +
-      '@keyframes pw-act-shimmer{0%{background-position:0 0}100%{background-position:-200% 0}}' +
-      '@media (prefers-reduced-motion: reduce){.pw-act-spin,.pw-act-label{animation:none !important}}' +
-      '.pw-act-detail{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-      '.pw-act-time{flex:0 0 auto;font-variant-numeric:tabular-nums}' +
       '.pw-mdimg{display:block;max-width:100%;margin:6px 0;border:1px solid var(--dsw-alias-border-l1,#dfe5ee);border-radius:6px;background:#fff}' +
       '.pw-sectionselect{max-width:220px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:6px;padding:4px 6px;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1,#fff)}' +
       '.pw-history{display:flex;flex-direction:column;height:100%;min-height:0}' +
@@ -3087,8 +3030,7 @@ window.__ModuleLoader__.load({
           '如需截图，画面浮层上有「截图到需求点」。\n' +
           syncRuleText()
         inputActions.setDraft(text)
-        // Stay in the workbench: the activity strip above the composer reports
-        // what the agent is doing, so jumping to the transcript is not needed.
+        // Stay in the workbench: the draft is ready in the composer, no jump needed.
         setView({ region: null, mode: 'off' })
       }
 
@@ -3458,34 +3400,6 @@ window.__ModuleLoader__.load({
           })
         }, 'prototype-workbench: composer shortcut')
 
-        ctx.effect(function () {
-          return ctx.slots.inject('conversation.composer.dock', function () {
-            return ctx.slots.register(
-              { name: 'conversation.composer.dock', id: NS + ':activity', order: 20, label: function () { return 'AI 活动' } },
-              function ActivityStrip(props) {
-                var legacy = null
-                if (typeof props.useChat === 'function') {
-                  legacy = props.useChat(function (state) { return state ? state.legacy : null })
-                }
-                var info = describeActivity(legacy)
-                var tick = useState(0)
-                useEffect(function () {
-                  if (info === null) return undefined
-                  var timer = window.setInterval(function () { tick[1](function (value) { return value + 1 }) }, 1000)
-                  return function () { window.clearInterval(timer) }
-                }, [info === null])
-                if (info === null) return null
-                var children = [h('span', { className: 'pw-act-spin', key: 'spin', 'aria-hidden': 'true' })]
-                children.push(h('span', { className: 'pw-act-label', key: 'label' }, info.label))
-                if (info.detail.length > 0) children.push(h('span', { className: 'pw-act-detail', key: 'detail' }, ' · ' + info.detail))
-                if (info.started !== null) {
-                  children.push(h('span', { className: 'pw-act-time', key: 'time' }, '用时 ' + formatElapsed(Date.now() - info.started)))
-                }
-                return h('div', { className: 'pw-actbar', role: 'status', 'aria-live': 'polite' }, children)
-              },
-            )
-          })
-        }, 'prototype-workbench: activity strip')
         ctx.effect(function () {
           return ctx.slots.inject('conversation.session.header.views.actions', function () {
             return ctx.slots.register(
