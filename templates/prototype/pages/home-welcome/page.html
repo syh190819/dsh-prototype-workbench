@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>欢迎 · 原型工作台</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+         background:#f7f8fb; color:#141922; }
+  .page-header { display:flex; align-items:center; justify-content:space-between;
+                 padding:18px 32px; background:#fff; border-bottom:1px solid #e5e9f0; }
+  .brand { font-size:16px; font-weight:700; letter-spacing:-.01em; }
+  .nav-link { appearance:none; border:0; background:transparent; color:#2b5cff;
+              font-size:14px; font-weight:600; cursor:pointer; padding:8px 12px; }
+  .nav-link:hover { text-decoration:underline; }
+  #hero { padding:88px 72px 72px; background:linear-gradient(180deg,#fff 0%,#f0f4ff 100%);
+          border-bottom:1px solid #e3e7ee; }
+  #hero h1 { margin:0 0 16px; font-size:44px; letter-spacing:-.02em; }
+  #hero .subtitle { margin:0 0 32px; font-size:17px; color:#5a6472; max-width:56ch; line-height:1.7; }
+  .cta-primary { appearance:none; border:0; border-radius:10px; padding:13px 24px; font-size:15px;
+                 background:#2b5cff; color:#fff; cursor:pointer; font-weight:600; }
+  .cta-primary:hover { background:#1e49e0; }
+  #feature-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:20px; padding:44px 72px; }
+  .feature-card { background:#fff; border:1px solid #e6eaf1; border-radius:14px; padding:24px; min-height:140px; }
+  .feature-card h3 { margin:0 0 10px; font-size:16px; }
+  .feature-card p { margin:0; font-size:14px; color:#5a6472; line-height:1.6; }
+  #status-note { margin:0 72px 64px; padding:16px 20px; background:#eef4ff; border-radius:10px;
+                 font-size:14px; color:#33406a; }
+</style>
+</head>
+<body>
+  <header class="page-header">
+    <span class="brand">原型工作台</span>
+    <button class="nav-link" type="button" data-go="settings">前往设置页 →</button>
+  </header>
+  <section id="hero">
+    <h1>欢迎使用原型工作台</h1>
+    <p class="subtitle">这是一份默认原型模板。它自带两页可跳转的示例、右侧与画布元素一一对应的 PRD 条款。你可以直接在画布上点选元素开始编辑。</p>
+    <button class="cta-primary" type="button" id="start-btn">开始体验</button>
+  </section>
+  <section id="feature-grid">
+    <div class="feature-card"><h3>可定位画布</h3><p>原型是可拖拽、可缩放的画布对象，切换路由时每条页面独立保持自己的视口尺寸。</p></div>
+    <div class="feature-card"><h3>PRD 联动</h3><p>点选画布元素会定位到右侧 PRD 的对应条款；条款里的锚点就是这里的选择器。</p></div>
+    <div class="feature-card"><h3>模板即起点</h3><p>没有 prototype 文件夹时展示本模板；首次编辑会自动在工作区创建属于你的原型文件。</p></div>
+  </section>
+  <p id="status-note">提示：这是模板的只读预览。保存任意改动后，本工作区会生成自己的 <code>prototype/</code> 文件夹。</p>
+<script>
+  function go(slug) {
+    try {
+      if (window.parent !== window) {
+        parent.postMessage({ __pw: 1, type: 'navigate', slug: slug }, '*')
+        return
+      }
+    } catch (e) { /* same-origin guard */ }
+    location.href = slug + '.html'
+  }
+  document.querySelectorAll('[data-go]').forEach(function (node) {
+    node.addEventListener('click', function () { go(node.getAttribute('data-go')) })
+  })
+  document.getElementById('start-btn').addEventListener('click', function () {
+    document.getElementById('status-note').textContent = '现在可以在右侧 PRD 编辑需求，或在画布上点选元素发起标注。'
+  })
+</script>
+</body>
+</html>

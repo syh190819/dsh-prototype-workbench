@@ -80,6 +80,8 @@
 - `pages/<slug>-<routeId>/prd.md` — 该路由的 PRD（`## 标题` 分节，可选 `锚点：a, b` 行）；
 - `evidence/` — 区域截图 PNG。
 
+**默认模板**：工作区还没有 `prototype/` 文件夹时，Host 不创建空文档，而是读取插件内置的 `templates/prototype/`（欢迎页 + 设置页，两页的 `prd.md` 分别用 `锚点：` 绑定本页真实选择器，并与 `templates/prd-template.md` 的十类章节骨架一致）。模板是只读的：`/api/health` 返回 `template: true` 表示当前展示的是模板；用户第一次保存时，整份模板作为用户自己的副本落盘到 `<workspaceRoot>/prototype/`，之后读写都走这份副本。已有 `prototype/` 文件夹的工作区完全走原逻辑，不受模板影响。
+
 写入先写临时文件再 `rename`，逐个路由落盘后再更新 `index.json`；`index.json` 损坏会报错而不是被清空，`page.html` 缺失时该路由退化为空文档占位。旧的隐藏目录 `.prototype-workbench/` 会在首次读取时迁移进 `prototype/` 并改名 `.prototype-workbench.migrated/`（保留可回滚）；再旧的全局文档 `$DSH_HOME/prototype-workbench/state.json` 只读导入一次，认领标记为 `prototype/migrated.json`。字段说明见仓库根目录 `README.md`。
 
 几条保护：
