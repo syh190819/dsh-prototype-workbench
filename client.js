@@ -777,8 +777,13 @@ window.__ModuleLoader__.load({
       '.pw-regioncard{padding:10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;line-height:1.55}' +
       '.pw-regioncoords{font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}' +
       '.pw-region-actions{position:absolute;z-index:9;display:flex;align-items:center;gap:6px;padding:6px;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:8px;box-shadow:0 4px 16px rgba(15,23,42,.16);white-space:nowrap;transform-origin:top left}' +
-      '.pw-linkrail{flex:0 0 auto;max-height:172px;overflow:auto;padding:6px 10px;background:#fbfcfe;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
-      '.pw-linkrailhead{display:flex;align-items:center;gap:6px;padding-bottom:5px;font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-linkrail{flex:0 0 auto;padding:6px 10px;background:#fbfcfe;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
+      '.pw-linkrail[data-open="1"]{max-height:172px;overflow:auto}' +
+      '.pw-linkrailhead{display:flex;width:100%;align-items:center;gap:6px;border:0;background:transparent;padding:0;cursor:pointer;text-align:left;font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-linkrailhead:hover .pw-linkrailtitle{color:#2b5cff}' +
+      '.pw-linkrailchev{display:inline-flex;align-items:center;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
+      '.pw-linkrailcount{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums}' +
+      '.pw-linkrailbody{padding-top:2px}' +
       '.pw-linkrailtitle{font-weight:600;font-size:11.5px;color:var(--dsw-alias-label-primary,#1f2733)}' +
       '.pw-linkrailhint{font-size:11px;color:var(--dsw-alias-label-secondary,#8b95a3)}' +
       '.pw-linkrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;row-gap:4px;min-height:26px;padding:2px;border-radius:6px}' +
@@ -1090,6 +1095,29 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Shared 16px line icons (canvas toolbar, route tree, disclosure handles). */
+    function svgIcon(name) {
+        var paths = {
+          plus: 'M8 3.2v9.6M3.2 8h9.6',
+          trash: 'M3.6 5h8.8M6.5 5V3.6h3V5M5.2 5l.5 7.2h4.6L10.8 5M6.7 7.4v3M9.3 7.4v3',
+          'chevron-up': 'M4.2 10.2 8 6.4l3.8 3.8',
+          'chevron-down': 'M4.2 5.8 8 9.6 11.8 5.8',
+        }
+        return h('svg', {
+          className: 'pw-svgicon',
+          viewBox: '0 0 16 16',
+          width: 14,
+          height: 14,
+          'aria-hidden': 'true',
+          focusable: 'false',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.6,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }, h('path', { d: paths[name] }))
+    }
+
     function RouteTree(props) {
       var localOpenPair = useState(false)
       var isOpen = typeof props.open === 'boolean' ? props.open : localOpenPair[0]
@@ -1150,26 +1178,6 @@ window.__ModuleLoader__.load({
           onClick: function () { setOpen(true) },
           title: '展开页面路由树',
         }, '☷ 页面路由 · ' + (active ? active.name : '选择页面') + ' ▾')
-      }
-      var svgIcon = function (name) {
-        var paths = {
-          plus: 'M8 3.2v9.6M3.2 8h9.6',
-          trash: 'M3.6 5h8.8M6.5 5V3.6h3V5M5.2 5l.5 7.2h4.6L10.8 5M6.7 7.4v3M9.3 7.4v3',
-          'chevron-up': 'M4.2 10.2 8 6.4l3.8 3.8',
-        }
-        return h('svg', {
-          className: 'pw-svgicon',
-          viewBox: '0 0 16 16',
-          width: 14,
-          height: 14,
-          'aria-hidden': 'true',
-          focusable: 'false',
-          fill: 'none',
-          stroke: 'currentColor',
-          strokeWidth: 1.6,
-          strokeLinecap: 'round',
-          strokeLinejoin: 'round',
-        }, h('path', { d: paths[name] }))
       }
       var renderNode = function (route, depth) {
         var children = byParent.get(route.id) || []
@@ -2477,80 +2485,96 @@ window.__ModuleLoader__.load({
       var selection = props.selection
       var selectedSelector = selection !== null && selection !== undefined && typeof selection.selector === 'string' ? selection.selector : ''
       var sections = Array.isArray(route.prd) ? route.prd : []
+      var openPair = useState(false)
+      var open = openPair[0]
+      var setOpen = openPair[1]
+      var count = 0
+      sections.forEach(function (section) {
+        if (Array.isArray(section.anchors)) count += section.anchors.length
+      })
+      var body = sections.length === 0
+        ? h('div', { className: 'pw-linkempty' }, '还没有章节。')
+        : sections.map(function (section) {
+            var anchors = Array.isArray(section.anchors) ? section.anchors : []
+            var isTarget = props.focusedId === section.id
+            return h(
+              'div',
+              { key: section.id, className: 'pw-linkrow', 'data-focused': isTarget ? '1' : undefined },
+              h(
+                'span',
+                { className: 'pw-linktitle', title: section.title },
+                section.title,
+              ),
+              anchors.length === 0
+                ? h('span', { className: 'pw-linkempty' }, '未绑定')
+                : anchors.map(function (selector) {
+                    return h(
+                      'span',
+                      { key: section.id + ':' + selector, className: 'pw-linkchip' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pw-linkchip-label',
+                          title: '在画布上高亮 ' + selector,
+                          onClick: function () { focusFrame(selector) },
+                        },
+                        selector,
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pw-linkchip-x',
+                          'aria-label': '解绑 ' + selector,
+                          title: '解绑',
+                          onClick: function () {
+                            if (typeof props.onLink === 'function') props.onLink({ sectionId: section.id, selectors: [selector], mode: 'remove' })
+                          },
+                        },
+                        '×',
+                      ),
+                    )
+                  }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pw-linkadd',
+                  disabled: selection === null || selection === undefined || selectedSelector === '',
+                  title:
+                    selectedSelector === ''
+                      ? '先在画布上点选一个元素'
+                      : '把 ' + selectedSelector + ' 绑定到「' + section.title + '」',
+                  onClick: function () {
+                    if (typeof props.onLink === 'function') props.onLink({ sectionId: section.id, selectors: [selectedSelector], mode: 'add' })
+                  },
+                },
+                '+ 绑定选中',
+              ),
+            )
+          })
       return h(
         'div',
-        { className: 'pw-linkrail', role: 'group', 'aria-label': '章节与画布元素的绑定' },
+        { className: 'pw-linkrail', role: 'group', 'aria-label': '章节与画布元素的绑定', 'data-open': open ? '1' : '0' },
         h(
-          'div',
-          { className: 'pw-linkrailhead' },
+          'button',
+          {
+            type: 'button',
+            className: 'pw-linkrailhead',
+            'aria-expanded': open ? 'true' : 'false',
+            title: open ? '收起章节与联动' : '展开章节与联动',
+            onClick: function () { setOpen(!open) },
+          },
+          h('span', { className: 'pw-linkrailchev', 'aria-hidden': 'true' }, svgIcon(open ? 'chevron-up' : 'chevron-down')),
           h('span', { className: 'pw-linkrailtitle' }, '章节与联动'),
+          h('span', { className: 'pw-linkrailcount' }, count === 0 ? '未绑定' : count + ' 处绑定'),
           h('span', { className: 'pw-spacer' }),
           selection !== null && selection !== undefined
             ? h('span', { className: 'pw-linkrailhint' }, '画布已选中 ' + (selectedSelector || '区域'))
-            : h('span', { className: 'pw-linkrailhint' }, '在画布上点选元素后再绑定'),
+            : null,
         ),
-        sections.length === 0
-          ? h('div', { className: 'pw-linkempty' }, '还没有章节。')
-          : sections.map(function (section) {
-              var anchors = Array.isArray(section.anchors) ? section.anchors : []
-              var isTarget = props.focusedId === section.id
-              return h(
-                'div',
-                { key: section.id, className: 'pw-linkrow', 'data-focused': isTarget ? '1' : undefined },
-                h(
-                  'span',
-                  { className: 'pw-linktitle', title: section.title },
-                  section.title,
-                ),
-                anchors.length === 0
-                  ? h('span', { className: 'pw-linkempty' }, '未绑定')
-                  : anchors.map(function (selector) {
-                      return h(
-                        'span',
-                        { key: section.id + ':' + selector, className: 'pw-linkchip' },
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'pw-linkchip-label',
-                            title: '在画布上高亮 ' + selector,
-                            onClick: function () { focusFrame(selector) },
-                          },
-                          selector,
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'pw-linkchip-x',
-                            'aria-label': '解绑 ' + selector,
-                            title: '解绑',
-                            onClick: function () {
-                              if (typeof props.onLink === 'function') props.onLink({ sectionId: section.id, selectors: [selector], mode: 'remove' })
-                            },
-                          },
-                          '×',
-                        ),
-                      )
-                    }),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'pw-linkadd',
-                    disabled: selection === null || selection === undefined || selectedSelector === '',
-                    title:
-                      selectedSelector === ''
-                        ? '先在画布上点选一个元素'
-                        : '把 ' + selectedSelector + ' 绑定到「' + section.title + '」',
-                    onClick: function () {
-                      if (typeof props.onLink === 'function') props.onLink({ sectionId: section.id, selectors: [selectedSelector], mode: 'add' })
-                    },
-                  },
-                  '+ 绑定选中',
-                ),
-              )
-            }),
+        open ? h('div', { className: 'pw-linkrailbody' }, body) : null,
       )
     }
 
