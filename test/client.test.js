@@ -291,8 +291,12 @@ test('P2-15: symbol-only buttons expose an accessible name', () => {
   assert.ok(SOURCE.includes("'aria-label': '放大画布'"))
 })
 
-test('P2-16: animations respect prefers-reduced-motion', () => {
-  assert.ok(SOURCE.includes('@media (prefers-reduced-motion: reduce){.pw-act-spin,.pw-act-label{animation:none !important}}'))
+test('P2-16: the plugin does not add its own strip under the composer', () => {
+  // The activity text under the composer belongs to the host now; a second copy
+  // from the plugin read as duplicate, always-on chrome.
+  assert.ok(!SOURCE.includes('conversation.composer.dock'), 'composer dock registration must stay removed')
+  assert.ok(!SOURCE.includes('pw-actbar'), 'activity strip styles must stay removed')
+  assert.ok(!SOURCE.includes("label: function () { return 'AI 活动' }"))
 })
 
 test('P2-19: clause bindings live in the rail, never on a heading click', () => {
