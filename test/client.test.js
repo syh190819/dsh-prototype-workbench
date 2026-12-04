@@ -365,3 +365,12 @@ test('session-bound evidence URLs are a render-time rewrite, never a data rewrit
   const inline = sliceFunction('markdownInline')
   assert.ok(inline.includes('evidenceSrc(src)'))
 })
+
+test('the clause-binding rail starts collapsed behind a disclosure button', () => {
+  const rail = sliceFunction('PrdLinkRail')
+  assert.ok(rail.includes('var openPair = useState(false)'), 'the rail must start collapsed')
+  assert.ok(rail.includes("'aria-expanded': open ? 'true' : 'false'"))
+  assert.ok(rail.includes('open ? h(\'div\', { className: \'pw-linkrailbody\' }, body) : null'), 'the rows only render when open')
+  assert.ok(rail.includes("'data-open': open ? '1' : '0'"))
+  assert.ok(!rail.includes('focusedId === section.id ?'), 'sanity: the rail body is still there')
+})
