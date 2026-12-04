@@ -348,6 +348,14 @@ test('the one-screen fit hook runs before every early return', () => {
   assert.ok(effectAt < loadingReturn, 'a hook after an early return breaks React hook order (blank screen)')
 })
 
+test('the one-screen clamp re-runs when the loading placeholder is replaced', () => {
+  // The first render is `pw-empty` (no .pw-root yet), so a [] dependency list
+  // would return early and the page would scroll globally again.
+  const clamp = SOURCE.slice(SOURCE.indexOf('var rootEl = rootRef.current'), SOURCE.indexOf('var rootEl = rootRef.current') + 2600)
+  assert.ok(clamp.includes('[snapshot.loading]'), 'the clamp must re-run when the document arrives')
+  assert.ok(!clamp.includes('\n        [],'), 'a one-shot effect misses the first real render')
+})
+
 test('reveal fallback points at the readable index.json, not the legacy state.json', () => {
   assert.ok(SOURCE.includes("trimmed + separator + 'index.json'"))
   assert.ok(!SOURCE.includes("trimmed + separator + 'state.json'"))

@@ -2977,7 +2977,10 @@ window.__ModuleLoader__.load({
             rootEl.style.maxHeight = ''
           }
         },
-        [],
+        // The first render is the loading placeholder — `.pw-root` does not exist
+        // yet, so a one-shot [] effect would return early and the clamp would
+        // never apply. Re-run once the document arrives.
+        [snapshot.loading],
       )
 
       if (snapshot.loading) return h('div', { className: 'pw-empty' }, '加载工作台…')
