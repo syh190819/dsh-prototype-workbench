@@ -755,6 +755,8 @@ window.__ModuleLoader__.load({
       '.pw-richeditor .ql-editor{padding:10px 14px;min-height:100%}' +
       '.pw-richeditor .ql-editor h2{font-size:15px;font-weight:650;margin:10px 0 4px}' +
       '.pw-richeditor .ql-editor h1{font-size:18px;font-weight:650;margin:10px 0 4px}' +
+      '.pw-richeditor .ql-editor h3{font-size:13.5px;font-weight:650;margin:14px 0 3px}' +
+      '.pw-richeditor .ql-editor h4{font-size:12.5px;font-weight:650;margin:12px 0 2px;color:var(--dsw-alias-label-secondary,#5b6470)}' +
       '.pw-richeditor .ql-editor pre{background:#f5f7fa;border-radius:6px;padding:8px 10px}' +
       '.pw-mdhint-error{color:#b42318}' +
       '.pw-selectbar{z-index:10;padding:4px 5px}' +
@@ -772,6 +774,7 @@ window.__ModuleLoader__.load({
       '.pw-md{flex:1 1 auto;min-height:0;width:100%;box-sizing:border-box;border:0;outline:none;resize:none;padding:10px 12px;background:transparent;color:var(--dsw-alias-label-primary,#1f2733);font:12px/1.7 ui-monospace,Menlo,Consolas,monospace;tab-size:2}' +
       '.pw-mdbar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,#e6eaf1);font-size:11.5px;flex:0 0 auto}' +
       '.pw-mdhint{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary,#8b95a3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+      '.pw-mdhint-error{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.5}' +
       '.pw-mdnotes{flex:0 0 auto;max-height:120px;overflow:auto;padding:6px 10px;border-top:1px solid var(--dsw-alias-border-l2,#e6eaf1)}' +
       '.pw-mdview{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 14px;font-size:13px;line-height:1.72;color:var(--dsw-alias-label-primary,#1f2733)}' +
       '.pw-mdblock{padding:2px 6px;margin:2px -6px;border-radius:7px;cursor:text;outline:none}' +
@@ -2345,10 +2348,10 @@ window.__ModuleLoader__.load({
               holder.innerHTML = ''
               var quill = new Quill(holder, {
                 theme: 'snow',
-                placeholder: '用 ## 标题 写第一条规则…',
+                placeholder: '用 ## 章节 分章，### 子节 写规则，#### 更细的点…',
                 modules: {
                   toolbar: [
-                    [{ header: [1, 2, 3, false] }],
+                    [{ header: [1, 2, 3, 4, false] }],
                     ['bold', 'italic', 'underline', 'strike'],
                     [{ list: 'ordered' }, { list: 'bullet' }],
                     ['blockquote', 'code-block'],
@@ -2782,7 +2785,7 @@ window.__ModuleLoader__.load({
                 onChange: editorChange,
               }),
         ),
-        h('div', { className: 'pw-mdhint' }, '内容按「## 标题」分节保存。哪个章节对应画布上的哪些元素，改在上面的「章节与联动」里，文中的「锚点：」行只是它的落盘形式。'),
+        h('div', { className: 'pw-mdhint' }, '按 ## 章 / ### 节 / #### 细点保存；哪章管画布上的哪些元素，改在上面的「章节与联动」里。'),
         notes.length > 0
           ? h(
               'div',

@@ -85,3 +85,33 @@ test('invalid action does not partially persist, and concurrent writes serialize
 test.after(async () => {
   await rm(process.env.DSH_HOME, { recursive: true, force: true })
 })
+
+test('prdAuthoringWarnings flags the three shapes the policy forbids', () => {
+  const empty = internals.prdAuthoringWarnings([
+    { id: 'a', title: '空章', body: '', anchors: [] },
+  ])
+  assert.ok(empty.some((line) => line.includes('空章') && line.includes('无')))
+  assert.ok(empty.some((line) => line.includes('只有 1 章')), 'missing chapters must be reported')
+
+  const prose = internals.prdAuthoringWarnings([
+    { id: 'a', title: '长段', body: '这一章把触发、过程、成功、失败全写在一段里。'.repeat(30), anchors: [] },
+  ])
+  assert.ok(prose.some((line) => line.includes('长段') && line.includes('###')))
+
+  const good = ['一', '二', '三', '四', '五'].map((name) => ({
+    id: name,
+    title: name,
+    body: '### 触发\n\n点按钮。\n\n#### 失败\n\n提示原文。',
+    anchors: [],
+  }))
+  assert.deepEqual(internals.prdAuthoringWarnings(good), [], 'a chapter with ### subsections is fine')
+})
+
+test('the shipped policy demands every chapter and allows h3 under h4 rules', () => {
+  const policy = internals.PROMPT_POLICY
+  assert.ok(policy.includes('### Document shape: chapter → section → rule'))
+  assert.ok(policy.includes('`####` is one finer point'))
+  assert.ok(policy.includes('write `无` or `/`'), 'the 无 rule must be spelled out')
+  assert.ok(policy.includes('Write what was actually built'))
+  assert.ok(policy.includes('待确认'))
+})
