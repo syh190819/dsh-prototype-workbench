@@ -6,7 +6,7 @@
  * temporary workspaces; the install-wide fallback lives in a temp DSH_HOME.
  */
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
@@ -312,4 +312,26 @@ describe('storage boundaries', () => {
     )
     await assert.rejects(() => readFile(join(process.env.DSH_HOME, 'prototype-workbench', 'index.json')))
   })
+})
+
+it('keeps a .bak copy when a write guts the PRD', async () => {
+  const root = await makeRoot()
+  const paths = internals.workspacePaths(root)
+  const body = Array.from({ length: 8 }, (_v, i) => `- 步骤 ${i} 的说明文字`).join('\n')
+  await applyAction(
+    'create-route',
+    { routeId: 'gut', name: '腰斩', prd: [{ id: 'p1', title: '流程', body }] },
+    undefined,
+    paths,
+  )
+  const index = JSON.parse(await readFile(join(paths.dir, 'index.json'), 'utf8'))
+  const relative = index.routes.find((item) => item.id === 'gut').files.prd
+  const prdFile = join(paths.dir, relative)
+  assert.ok((await readFile(prdFile, 'utf8')).includes('步骤 7'))
+  await applyAction('apply', { route: 'gut', prd: [{ id: 'p1', title: '流程', body: '只剩一行' }] }, undefined, paths)
+  const files = await readdir(join(prdFile, '..'))
+  assert.ok(
+    files.some((name) => name.startsWith('prd.md.bak-')),
+    'the pre-image must survive next to prd.md',
+  )
 })

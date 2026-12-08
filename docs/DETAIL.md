@@ -94,6 +94,15 @@
 
 编辑 PRD 是**幂等**的：编辑器把富文本转回 Markdown，规范化后与磁盘上的内容只差空白或标记时，`commit` 直接短路，不写库、不 bump `revision`。`PrdPane` 的 `key` 只跟 `route.id` 和显式的「↻ 刷新」计数（`reloadNonce`）走，**绝不跟 `revision`**：若按 revision 重挂，每次保存都会重建 Quill（右侧滚动条跳回顶部），并触发卸载冲刷把同一段文本再写一次，形成约 1 次/秒的自持循环。程序化写入（vendor 编辑器载入后的首次 seed、外部内容同步）都用 `seedingRef` 包住，那段时间的 `text-change` 不算编辑；离开路由时只有 `dirtyRef` 为真才冲刷未保存草稿。
 
+## PRD 防腰斩
+
+富文本往返一旦出错（Quill 把程序写入通过 MutationObserver 以 `source="user"` 重发、Turndown 把 `<p><br></p>` 翻成空行），会**静默**把 `prd.md` 的列表与正文抹掉。四道防线：
+
+- **回声不重绘**：外部更新若在去掉 `锚点：` 行后与编辑器当前文本相同，直接跳过，不重建 DOM。
+- **程序写入窗口**：真正的重绘前把 `programmaticUntilRef` 置为 `Date.now() + 1500`，窗口内的 `text-change` 一律丢弃——Quill 2 会忽略 `'silent'` 并把事件标成 `user`，只靠同步 ref 挡不住。
+- **结构守卫（所有入口）**：编辑器、源码、`Ctrl+S`、30 秒定时冲刷、`addSection` 全部经过 `structureRegression(旧, 新)`：无序列表少于 60%、标题少于 60%、正文字数少于 50%（且原有量足够）即拒绝保存并提示；同一段文本再保存一次视为确认。
+- **Host 备份**：`writeDocumentTree` 写 `prd.md` 前，若检测到同样的结构退化，先落一份 `prd.md.bak-YYYYMMDD-HHmmss`，再覆盖。
+
 ## 工具
 
 单一事实源：PRD 是业务逻辑的唯一权威，画布 HTML 只是它的渲染。所以写入被拆成一对必须按顺序调用的工具，另有只读上下文工具：
