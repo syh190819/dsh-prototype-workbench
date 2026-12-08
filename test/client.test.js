@@ -459,3 +459,18 @@ test('the editor path cannot save a document that shrank into a shadow', () => {
   assert.ok(SOURCE.includes('scheduleCommit(next, true)'))
   assert.ok(SOURCE.includes('commit(next, fromEditor)'))
 })
+
+test('an autosave echo cannot remount the editor or rewrite the document', () => {
+  // The pane is keyed by route + explicit refresh only. Keying it by revision
+  // remounted Quill on every save: the scroll position jumped to the top and
+  // the unmount flush wrote the same text again, looping once per second.
+  assert.ok(SOURCE.includes("key: route.id + ':' + (view.reloadNonce || 0)"))
+  assert.ok(!/key: route\.id \+ ':' \+ state\.revision/.test(SOURCE))
+  // Idempotent commit: identical canonical text must not touch the store.
+  assert.ok(SOURCE.includes('if (canonical === lastCommitted.current && canonical === stripAnchorLines(prdToMarkdown(route.prd)))'))
+  // Programmatic seeding is not an edit.
+  assert.ok(SOURCE.includes('seedingRef.current = true'))
+  assert.ok(SOURCE.includes('if (seedingRef.current) return'))
+  // Unmount only rescues a dirty draft, never re-saves a clean pane.
+  assert.ok(SOURCE.includes('if (!dirtyRef.current) return'))
+})
