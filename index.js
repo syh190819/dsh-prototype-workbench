@@ -1383,6 +1383,33 @@ function escapeRegExp(text) {
 }
 
 /**
+ * Non-fatal authoring feedback for a freshly written PRD. Nothing here rejects
+ * the write — the agent gets the notes in the tool result and fixes them in the
+ * same turn. Each rule maps to one sentence of the shipped policy.
+ * @param {Array<object>} sections - validated PRD sections.
+ * @returns {string[]} human-readable warnings, empty when the document is fine.
+ */
+function prdAuthoringWarnings(sections) {
+  const warnings = []
+  const list = Array.isArray(sections) ? sections : []
+  if (list.length > 0 && list.length < 5) {
+    warnings.push(`只有 ${list.length} 章：模板的十类章节都应出现，不适用也要保留标题并写「无」或「/」。`)
+  }
+  for (const section of list) {
+    const body = typeof section.body === 'string' ? section.body.trim() : ''
+    if (body === '') {
+      warnings.push(`「${section.title}」是空章节：不适用的正文写「无」或「/」。`)
+      continue
+    }
+    const hasSubhead = /^#{3,4}[ \t]+\S/m.test(body)
+    if (!hasSubhead && body.length > 400) {
+      warnings.push(`「${section.title}」是一整段平铺文字（${body.length} 字）：用 ### 子节把规则拆开，像文档而不是散文。`)
+    }
+  }
+  return warnings
+}
+
+/**
  * Replace the inner HTML of the element carrying `id`. Container elements only:
  * the scan counts matching start/end tags, so a void tag would not close.
  * @param {string} html - current document.
@@ -1629,7 +1656,7 @@ function registerTools(ctx) {
       const dispose = tools.register({
         name: 'update_prd',
         description:
-          'Write the authoritative PRD of a prototype route. The PRD is the single source of truth for business logic; the canvas HTML is only its visual rendering. For any interaction change call update_prd first, then update_prototype for the same route — never the other way round, and never a visual-only edit without a matching PRD clause. Use the "sections" array for a full replacement, or "content" Markdown where each "## Title" starts a section. Authoring rules (see the prototype-prd-authoring skill): one clause per section with exactly one testable rule, an "锚点：" selector line when the clause governs canvas elements, enumerable states plus visible feedback and an acceptance line; richtext blocks that survive the editor round-trip are headings, lists, bold/italic/inline code, blockquote, fenced code, hr and evidence images — no tables, no raw HTML, no flat single-paragraph sections.',
+          'Write the authoritative PRD of a prototype route. The PRD is the single source of truth for business logic and is what developers implement from; the canvas HTML is only its visual rendering. For any interaction change call update_prd first, then update_prototype for the same route — never the other way round, and never a visual-only edit without a matching PRD clause. Use the "sections" array for a full replacement, or "content" Markdown where each "## Title" starts a chapter. Authoring rules (see the prototype-prd-authoring skill): "## " is a chapter, "### " a rule section and "#### " a finer point, numbered like a spec (## 4. 事件与状态 / ### 4.1 提交); every template chapter must be present and a chapter that does not apply gets the body 无 or / instead of being deleted; write implemented behaviour with verbatim copy, field names, endpoints, validation and refresh/back behaviour, and mark unbuilt parts 未实现 and undecided ones 待确认; put an "锚点：" line after the chapter heading when it governs canvas elements; richtext blocks that survive the editor round-trip are h2–h4 headings, lists, bold/italic/inline code, blockquote, fenced code, hr and evidence images — no tables, no raw HTML, no chapter that is one heading plus a single paragraph.',
         parameters: {
           type: 'object',
           additionalProperties: false,
@@ -1650,7 +1677,7 @@ function registerTools(ctx) {
                 required: ['id', 'title', 'body'],
               },
             },
-            content: { type: 'string', description: 'Markdown PRD; each "## Title" line starts a section, an optional "锚点：a, b" line sets anchors.' },
+            content: { type: 'string', description: 'Markdown PRD; each "## Title" line starts a chapter, "### "/"#### " nest rules inside it, an optional "锚点：a, b" line after the heading sets anchors. Include every template chapter, writing 无 or / when a chapter does not apply.' },
           },
         },
         output: {
@@ -1664,13 +1691,18 @@ function registerTools(ctx) {
               sectionCount: { type: 'number' },
               revision: { type: 'number' },
               prdPath: { type: 'string', description: 'Markdown file that now stores this PRD, relative to the workbench folder.' },
+              warnings: { type: 'array', items: { type: 'string' }, description: 'Non-fatal authoring notes (empty chapter, prose wall, missing chapters).' },
             },
           },
           render: (_args, value) =>
             [
               {
                 type: 'text',
-                text: `PRD of route "${value.routeId}" updated: ${value.sectionCount} section(s), revision ${value.revision}. 已写入 ${value.prdPath}. Next step: call update_prototype for the same route.`,
+                text:
+                  `PRD of route "${value.routeId}" updated: ${value.sectionCount} section(s), revision ${value.revision}. 已写入 ${value.prdPath}. Next step: call update_prototype for the same route.` +
+                  (Array.isArray(value.warnings) && value.warnings.length > 0
+                    ? `\n\n文档结构提醒（同一轮内修完）：\n- ${value.warnings.join('\n- ')}`
+                    : ''),
               },
             ],
           presentationMeta: (_args, value) => ({ kind: 'update_prd', routeId: value.routeId }),
@@ -1697,6 +1729,7 @@ function registerTools(ctx) {
               sectionCount: route.prd.length,
               revision: result.revision,
               prdPath: routeStorage(result.routes).get(route.id).prd,
+              warnings: prdAuthoringWarnings(route.prd),
             }
           })
           return saved
@@ -2476,14 +2509,24 @@ The PRD of a route is the only authoritative description of its business logic. 
 - When a canvas element is selected, the user message carries its selector/id/data attributes plus the matching PRD clause: treat that clause as the requirement you are editing, and keep the two in sync.
 - If you do not know the current content, call \`get_prototype_context\` instead of guessing.
 
-### How to write a PRD clause (rich text, not flat prose)
+### Document shape: chapter → section → rule
 
 Load the \`prototype-prd-authoring\` skill before authoring or reviewing PRD content; these are its hard rules:
 
-- One clause = one testable rule. A section that is a single \`##\` heading followed by a wall of text is a defect: split it until each section has exactly one rule.
-- A usable section carries: \`锚点：<css selectors>\` on its first line (so canvas selection can find it), an enumerable set of states (normal / loading / empty / error / no-permission …), the trigger, the visible feedback for each state, and an acceptance line ("how does QA prove this is right").
-- Use the rich-text blocks the editor round-trips: \`##\` sections, \`###\` subheads inside a section, \`-\` / \`1.\` lists, \`**bold**\`, inline \`code\`, \`> quote\` for constraints, fenced code for payloads/state machines, \`---\`, and \`![caption](/prototype-workbench/evidence/<name>.png)\` for region screenshots.
-- Never use tables (they do not survive the HTML↔Markdown round-trip), raw HTML, task lists, footnotes, or \`####\` as structure.
+- \`##\` is a **chapter** (one of the ten families below), \`###\` is a **section** holding rules, \`####\` is one finer point (a field, an error message, an endpoint). Number them — \`## 4. 事件与状态\`, \`### 4.1 提交按钮\` — so a reviewer can cite "4.1" and the document reads like a spec rather than a pile of paragraphs.
+- A chapter that is one \`##\` heading plus a wall of prose is a defect: give it \`###\` sections, each with trigger → states → visible feedback → acceptance ("how does QA prove this is right").
+- **Every chapter of the template must appear, in order, even when nothing applies: write \`无\` or \`/\` as its body. Never drop a heading to mean "not applicable" — a missing chapter hides the question, an explicit \`无\` records the answer.**
+- \`锚点：<css selectors>\` stays on the first line after the \`##\` heading when the chapter governs canvas elements, so canvas selection can find it.
+- Use the rich-text blocks the editor round-trips: \`##\` / \`###\` / \`####\` headings, \`-\` / \`1.\` lists, \`**bold**\`, inline \`code\`, \`> quote\` for constraints, fenced code for payloads/state machines, \`---\`, and \`![caption](/prototype-workbench/evidence/<name>.png)\` for region screenshots.
+- Never use tables (they do not survive the HTML↔Markdown round-trip), raw HTML, task lists, footnotes, or headings deeper than \`####\`.
+- Keep a section under ~800 characters and the whole PRD under 20,000; a body that is inexplicably huge (tens of thousands of characters, runs of backslashes) means the data was double-escaped — report it, do not render it.
+
+### Write what was actually built (developers implement from this document)
+
+- The PRD records behaviour that exists or is explicitly agreed, not aspiration. For every interaction write the trigger, the in-flight state, success, failure, and the verbatim copy the user sees.
+- Say where each value comes from (endpoint, route param, storage), the validation rule with its verbatim error text, and what survives refresh / back / retry.
+- The prototype is front-end only, but the document is not: include the developer-facing contract — request/response shapes, status codes, permission rules, persistence. Mark what is not built as \`未实现\` and what is not decided as \`待确认\`; never present a guess as fact.
+- Use the same names as the code: field names, route paths, tool names, selector ids.
 - Keep sections under ~800 characters and the whole PRD under 20,000; a section body that is inexplicably huge (tens of thousands of characters, runs of backslashes) means the data was double-escaped — report it, do not render it.
 - Section ids are derived from the section title (prd- plus the first six hex characters of sha1(title)) and stay stable across reads: keep an existing id when you edit a clause in place, and do not renumber or reorder sections for cosmetics. Never rewrite the document periodically without a content change (each write bumps revision).
 
@@ -2549,4 +2592,5 @@ export const internals = {
   persistDocument,
   applyAction,
   PROMPT_POLICY,
+  prdAuthoringWarnings,
 }

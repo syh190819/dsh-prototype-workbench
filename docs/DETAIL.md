@@ -72,7 +72,7 @@
 
 - `index.json` — 只存元数据（路由 id/名称/路径/父子关系/视口、`files` 相对路径、标注、`revision`、`activeRouteId`），不含 HTML 与 PRD 正文；
 - `pages/<slug>-<routeId>/page.html` — 该路由的完整原型文档；
-- `pages/<slug>-<routeId>/prd.md` — 该路由的 PRD（`## 标题` 分节，可选 `锚点：a, b` 行）；
+- `pages/<slug>-<routeId>/prd.md` — 该路由的 PRD（`##` 章 / `###` 节 / `####` 细点三级结构，建议编号如 `## 4. 事件与状态` / `### 4.1 提交`；可选 `锚点：a, b` 行声明管辖的 selector；模板十章全部保留，不适用的章写 `无` 或 `/`）；
 - `evidence/` — 区域截图 PNG。
 
 **默认模板**：工作区还没有 `prototype/` 文件夹时，Host 不创建空文档，而是读取插件内置的 `templates/prototype/`（欢迎页 + 设置页，两页的 `prd.md` 分别用 `锚点：` 绑定本页真实选择器，并与 `templates/prd-template.md` 的十类章节骨架一致）。模板是只读的：`/api/health` 返回 `template: true` 表示当前展示的是模板；用户第一次保存时，整份模板作为用户自己的副本落盘到 `<workspaceRoot>/prototype/`，之后读写都走这份副本。已有 `prototype/` 文件夹的工作区完全走原逻辑，不受模板影响。
@@ -90,7 +90,7 @@
 
 单一事实源：PRD 是业务逻辑的唯一权威，画布 HTML 只是它的渲染。所以写入被拆成一对必须按顺序调用的工具，另有只读上下文工具：
 
-- `update_prd`：写权威 PRD（`sections` 整体替换，或 `content` Markdown，`## 标题` 分节、`锚点：a, b` 声明管辖的 selector）。
+- `update_prd`：写权威 PRD（`sections` 整体替换，或 `content` Markdown）。文档形状是 `##` 章 → `###` 节 → `####` 细点并带编号；模板十章每章都必须出现，不适用写 `无` 或 `/`；`锚点：a, b` 声明管辖的 selector。返回 `warnings` 提醒空章节、散文化长段、章数不足，agent 应在同一轮内修完。
 - `prototype_link`：**唯一**的绑定写入口（`POST /prototype-workbench/api/link` 与工具体共用 `applyLinkEdit`）。`sectionId`/`sectionTitle` 指定条款，`selectors` 给 CSS 选择器，`mode` 为 `set`（默认）/`add`/`remove`/`clear`；选择器去空、去重、截断 200 字符、最多 20 个。客户端绑定栏调的就是这个接口，所以人和 agent 改绑定的结果完全一致。
 - `update_prototype`：写画布 HTML（完整文档，或 `html_fragment` + `selector` 只替换某元素内部）。
 - `get_prototype_context`：只读返回路由列表、视口、PRD 与 HTML。

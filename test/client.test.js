@@ -386,3 +386,19 @@ test('the clause-binding rail starts collapsed behind a disclosure button', () =
   assert.ok(rail.includes("'data-open': open ? '1' : '0'"))
   assert.ok(!rail.includes('focusedId === section.id ?'), 'sanity: the rail body is still there')
 })
+
+test('nested headings survive the Markdown -> editor -> Markdown trip', () => {
+  const markdown = '## 4. 事件与状态\n\n### 4.1 提交\n\n点击后进入加载态。\n\n#### 失败\n\n提示「保存失败，请重试」。\n'
+  const sections = client.parsePrdMarkdown(markdown, [])
+  assert.equal(sections.length, 1, '### and #### must not start a new chapter')
+  assert.ok(sections[0].body.includes('### 4.1 提交'))
+  assert.ok(sections[0].body.includes('#### 失败'))
+
+  const html = client.markdownToEditorHtml(markdown)
+  assert.ok(html.includes('<h3>4.1 提交</h3>'), 'h3 reaches the editor as a real heading')
+  assert.ok(html.includes('<h4>失败</h4>'), 'h4 reaches the editor as a real heading')
+
+  const back = sliceFunction('htmlToMarkdown')
+  assert.ok(back.includes("headingStyle: 'atx'"), 'Turndown must emit ### instead of underlines')
+  assert.ok(back.includes("codeBlockStyle: 'fenced'"))
+})
