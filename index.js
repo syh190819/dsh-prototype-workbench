@@ -587,6 +587,56 @@ function indexPayload(document) {
  * @param {{ dir: string, index: string }} paths - workbench folder.
  * @returns {Promise<object>} the same document.
  */
+/**
+ * Structural fingerprint of a PRD body (bullets, headings, text volume). The
+ * client refuses a save that loses most of it; this mirror exists so the host
+ * can keep a copy of the previous file when a write still regresses it.
+ * @param {string} markdown - document text.
+ * @returns {{ bullets: number, headings: number, chars: number }} counts.
+ */
+function structureProfile(markdown) {
+  const text = typeof markdown === 'string' ? markdown : ''
+  const profile = { bullets: 0, headings: 0, chars: 0 }
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue
+    if (/^\s*[-*+]\s+/.test(line)) profile.bullets += 1
+    if (/^\s*#{2,4}\s+/.test(line)) profile.headings += 1
+    profile.chars += line.trim().length
+  }
+  return profile
+}
+
+/**
+ * Would writing `next` over `previous` destroy most of the document?
+ * @param {string} previous - text on disk.
+ * @param {string} next - text about to be written.
+ * @returns {boolean} true when the new text lost a large share.
+ */
+function structureRegression(previous, next) {
+  const a = structureProfile(previous)
+  const b = structureProfile(next)
+  return (
+    (a.bullets >= 6 && b.bullets < Math.ceil(a.bullets * 0.6)) ||
+    (a.headings >= 4 && b.headings < Math.ceil(a.headings * 0.6)) ||
+    (a.chars >= 400 && b.chars < Math.ceil(a.chars * 0.5))
+  )
+}
+
+/** `prd.md.bak-20261208-151700` next to the file it copies. */
+function backupStamp() {
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return (
+    now.getFullYear() +
+    pad(now.getMonth() + 1) +
+    pad(now.getDate()) +
+    '-' +
+    pad(now.getHours()) +
+    pad(now.getMinutes()) +
+    pad(now.getSeconds())
+  )
+}
+
 async function writeDocumentTree(document, paths) {
   const storage = routeStorage(document.routes)
   for (const route of document.routes) {
@@ -595,7 +645,19 @@ async function writeDocumentTree(document, paths) {
     const prd = resolveInside(paths.dir, files.prd)
     if (page === null || prd === null) throw storageError(`workbench: unsafe route folder for "${route.id}"`)
     await writeFileAtomic(page, route.html)
-    await writeFileAtomic(prd, `${prdToMarkdown(route.prd)}\n`)
+    const nextPrd = `${prdToMarkdown(route.prd)}\n`
+    // A save that guts the document must not be the only copy: keep the pre-image
+    // beside it. The client asks for confirmation once, but a silent field bug
+    // (the wipe this guard exists for) needs the data, not just an apology.
+    try {
+      const previousPrd = await readFile(prd, 'utf8')
+      if (previousPrd !== nextPrd && structureRegression(previousPrd, nextPrd)) {
+        await writeFileAtomic(`${prd}.bak-${backupStamp()}`, previousPrd)
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    await writeFileAtomic(prd, nextPrd)
   }
   await writeFileAtomic(paths.index, `${JSON.stringify(indexPayload(document), null, 2)}\n`)
   return document

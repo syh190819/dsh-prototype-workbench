@@ -451,13 +451,42 @@ test('bullet lists keep their marker through the editor', () => {
   assert.ok(SOURCE.includes("? '<ul>' + inner + '</ul>' : whole"))
 })
 
-test('the editor path cannot save a document that shrank into a shadow', () => {
-  assert.ok(SOURCE.includes('已阻止保存：这次修改会让内容从 '))
-  assert.ok(SOURCE.includes('after < Math.ceil(before * 0.4)'))
-  // Only the editor path is guarded: source mode is the deliberate escape hatch.
-  assert.ok(SOURCE.includes('if (fromEditor === true) {'))
+test('every save path refuses a document that guts its own structure', () => {
+  // The field report: bullets vanished, headings duplicated, no dialog. The
+  // line-count guard only ran for editor submissions, so Ctrl+S, the 30s flush
+  // and addSection walked straight past it.
+  assert.ok(SOURCE.includes('function structureRegression(before, after)'))
+  assert.ok(SOURCE.includes("if (fromEditor !== 'force') {"))
+  assert.ok(SOURCE.includes('confirmLossRef.current !== text'))
+  assert.ok(SOURCE.includes('已阻止保存：这次修改让内容结构大幅缩水'))
   assert.ok(SOURCE.includes('scheduleCommit(next, true)'))
   assert.ok(SOURCE.includes('commit(next, fromEditor)'))
+})
+
+test('the external-update path cannot masquerade as a user edit', () => {
+  // Quill 2 re-emits setContents(..., 'silent') through its mutation observer
+  // with source "user", after the seeding flag was already cleared.
+  assert.ok(SOURCE.includes('var programmaticUntilRef = useRef(0)'))
+  assert.ok(SOURCE.includes('if (Date.now() < programmaticUntilRef.current) return'))
+  assert.ok(SOURCE.includes('programmaticUntilRef.current = Date.now() + 1500'))
+  // A save echo carries no change; rebuilding the DOM for it is what started
+  // the phantom edit chain.
+  assert.ok(SOURCE.includes('if (stripAnchorLines(next) === stripAnchorLines(shownRef.current)) return'))
+})
+
+test('structure regression flags a gutted body but not an ordinary edit', () => {
+  const start = SOURCE.indexOf('function structureProfile(markdown)')
+  const end = SOURCE.indexOf('function mergeAnchors(')
+  assert.ok(start > 0 && end > start, 'helpers must sit between stripAnchorLines and mergeAnchors')
+  const api = new Function(
+    SOURCE.slice(start, end) + '; return { structureProfile, structureRegression, describeRegression }',
+  )()
+  const body = ['## 1. 流程'].concat(Array.from({ length: 8 }, (_v, i) => `- 步骤 ${i} 的说明文字`)).join('\n')
+  assert.equal(api.structureRegression(body, body), null)
+  assert.equal(api.structureRegression(body, body + '\n- 步骤 8 的说明文字'), null)
+  const gutted = api.structureRegression(body, '## 1. 流程\n\n  \n')
+  assert.ok(gutted !== null, 'losing every bullet must be flagged')
+  assert.deepEqual(gutted.bullets, [8, 0])
 })
 
 test('an autosave echo cannot remount the editor or rewrite the document', () => {

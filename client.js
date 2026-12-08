@@ -2305,6 +2305,54 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Structural fingerprint of a PRD body. Used to refuse a write that would
+     * "腰斩" the document: a rich-text round trip that loses most bullets or
+     * headings is a renderer fault, not an edit, and it used to be saved
+     * silently with no way back.
+     * @param {string} markdown - document text.
+     * @returns {{ bullets: number, headings: number, chars: number, lines: number }} counts.
+     */
+    function structureProfile(markdown) {
+      var text = typeof markdown === 'string' ? markdown : ''
+      var lines = text.split('\n')
+      var profile = { bullets: 0, headings: 0, chars: 0, lines: 0 }
+      for (var i = 0; i < lines.length; i += 1) {
+        var line = lines[i]
+        if (line.trim() === '') continue
+        profile.lines += 1
+        if (/^\s*[-*+]\s+/.test(line)) profile.bullets += 1
+        if (/^\s*#{2,4}\s+/.test(line)) profile.headings += 1
+        profile.chars += line.trim().length
+      }
+      return profile
+    }
+
+    /**
+     * Did `after` lose a large share of what `before` carried?
+     * @param {string} before - text as last saved.
+     * @param {string} after - text about to be saved.
+     * @returns {{ bullets: [number, number], headings: [number, number], chars: [number, number] } | null} loss, or null.
+     */
+    function structureRegression(before, after) {
+      var a = structureProfile(before)
+      var b = structureProfile(after)
+      var bulletsLost = a.bullets >= 6 && b.bullets < Math.ceil(a.bullets * 0.6)
+      var headingsLost = a.headings >= 4 && b.headings < Math.ceil(a.headings * 0.6)
+      var textLost = a.chars >= 400 && b.chars < Math.ceil(a.chars * 0.5)
+      if (!bulletsLost && !headingsLost && !textLost) return null
+      return { bullets: [a.bullets, b.bullets], headings: [a.headings, b.headings], chars: [a.chars, b.chars] }
+    }
+
+    /** Human sentence for a refused save. */
+    function describeRegression(loss) {
+      var parts = []
+      if (loss.bullets[0] !== loss.bullets[1]) parts.push('无序列表 ' + loss.bullets[0] + ' → ' + loss.bullets[1] + ' 条')
+      if (loss.headings[0] !== loss.headings[1]) parts.push('标题 ' + loss.headings[0] + ' → ' + loss.headings[1] + ' 个')
+      parts.push('正文 ' + loss.chars[0] + ' → ' + loss.chars[1] + ' 字')
+      return parts.join('、')
+    }
+
+    /**
      * Put the saved bindings back onto freshly parsed sections. Matching is by
      * title, because the Markdown file is the only source of truth: a clause
      * renamed in the editor is a new clause and starts unbound.
@@ -2397,6 +2445,14 @@ window.__ModuleLoader__.load({
       var shownRef = useRef(typeof props.markdown === 'string' ? props.markdown : '')
       /** True while content is written programmatically; those changes are not edits. */
       var seedingRef = useRef(false)
+      /**
+       * Deadline (ms) until which a text-change is the echo of a programmatic
+       * write rather than a keystroke. Quill 2 re-emits `setContents(..., 'silent')`
+       * through its MutationObserver with source "user", and that event lands
+       * after the synchronous guard above has been reset, so the flag alone was
+       * never enough.
+       */
+      var programmaticUntilRef = useRef(0)
       /** Freshest prop value, readable from the async vendor loader. */
       var incomingRef = useRef(shownRef.current)
       incomingRef.current = typeof props.markdown === 'string' ? props.markdown : ''
@@ -2441,6 +2497,13 @@ window.__ModuleLoader__.load({
               shownRef.current = initial
               quill.on('text-change', function () {
                 if (seedingRef.current) return
+                // A programmatic write re-emits through the mutation observer as
+                // "user" a moment later. Dropping that window is what keeps an
+                // external update from being saved back as if the user typed it.
+                if (programmaticUntilRef.current !== 0) {
+                  if (Date.now() < programmaticUntilRef.current) return
+                  programmaticUntilRef.current = 0
+                }
                 var html = quill.root.innerHTML
                 var next = null
                 try {
@@ -2473,12 +2536,23 @@ window.__ModuleLoader__.load({
           if (quill === null) return
           var next = typeof props.markdown === 'string' ? props.markdown : ''
           if (next === shownRef.current) return
+          // The echo of our own save carries no change once the anchor lines are
+          // stripped. Rebuilding the DOM for it made Quill rewrite blocks and
+          // emit a "user" text-change for content nobody edited, which was then
+          // written back - the wipe in the field report.
+          if (stripAnchorLines(next) === stripAnchorLines(shownRef.current)) return
           shownRef.current = next
           var html = markdownToEditorHtml(next)
+          programmaticUntilRef.current = Date.now() + 1500
           try {
             quill.setContents(quill.clipboard.convert({ html: html, text: '' }), 'silent')
           } catch (error) {
-            quill.root.innerHTML = html
+            seedingRef.current = true
+            try {
+              quill.root.innerHTML = html
+            } finally {
+              seedingRef.current = false
+            }
           }
         },
         [props.markdown],
@@ -2612,6 +2686,8 @@ window.__ModuleLoader__.load({
       var error = errorPair[0]
       var setError = errorPair[1]
       var commitTimer = useRef(null)
+      /** Text that was already refused once; saving it again is confirmation. */
+      var confirmLossRef = useRef(null)
       var lastCommitted = useRef(stripAnchorLines(prdToMarkdown(route.prd)))
       var source = stripAnchorLines(prdToMarkdown(route.prd))
       /**
@@ -2669,28 +2745,28 @@ window.__ModuleLoader__.load({
         [],
       )
 
-      var countLines = function (value) {
-        return String(value || '')
-          .split('\n')
-          .filter(function (line) {
-            var trimmed = line.trim()
-            return trimmed !== '' && trimmed.indexOf('## ') !== 0 && trimmed.indexOf('### ') !== 0
-          }).length
-      }
-
       var commit = function (next, fromEditor) {
         var text = typeof next === 'string' ? next : markdown
         try {
-          // A renderer or converter fault must never silently wipe a document:
-          // if the editor hands back a shadow of what is on disk, refuse it.
-          if (fromEditor === true) {
-            var before = countLines(lastCommitted.current)
-            var after = countLines(text)
-            if (before >= 12 && after < Math.ceil(before * 0.4)) {
-              throw new Error(
-                '已阻止保存：这次修改会让内容从 ' + before + ' 行缩到 ' + after + ' 行，可能是编辑器转换异常。' +
-                  '确认要这样改，请切到「源码」再保存。',
-              )
+          // A renderer or converter fault must never silently wipe a document.
+          // This guard runs on EVERY entry point - the editor, source mode,
+          // Ctrl+S, the 30s flush, addSection - because the bypassed paths were
+          // exactly how a mangled round trip reached prd.md. The refuse is
+          // one-shot: saving the same text again is treated as confirmation, and
+          // the host keeps a .bak of the previous file.
+          if (fromEditor !== 'force') {
+            var regression = structureRegression(lastCommitted.current, text)
+            if (regression !== null) {
+              if (confirmLossRef.current !== text) {
+                confirmLossRef.current = text
+                throw new Error(
+                  '已阻止保存：这次修改让内容结构大幅缩水（' + describeRegression(regression) + '），' +
+                    '可能是富文本转换异常。原文件已备份为 prd.md.bak-*；确认要这样改，请再保存一次（或切到「源码」自己改）。',
+                )
+              }
+              confirmLossRef.current = null
+            } else {
+              confirmLossRef.current = null
             }
           }
           var sections = mergeAnchors(parsePrdMarkdown(text, route.prd), route.prd)
