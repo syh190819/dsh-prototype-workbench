@@ -2395,6 +2395,8 @@ window.__ModuleLoader__.load({
        * (never against itself) before it is allowed to replace the document.
        */
       var shownRef = useRef(typeof props.markdown === 'string' ? props.markdown : '')
+      /** True while content is written programmatically; those changes are not edits. */
+      var seedingRef = useRef(false)
       /** Freshest prop value, readable from the async vendor loader. */
       var incomingRef = useRef(shownRef.current)
       incomingRef.current = typeof props.markdown === 'string' ? props.markdown : ''
@@ -2430,9 +2432,15 @@ window.__ModuleLoader__.load({
               // Seed from the freshest prop, not the one captured when the
               // loader started: the pane may have been handed a new document.
               var initial = incomingRef.current
-              quill.root.innerHTML = markdownToEditorHtml(initial)
+              seedingRef.current = true
+              try {
+                quill.root.innerHTML = markdownToEditorHtml(initial)
+              } finally {
+                seedingRef.current = false
+              }
               shownRef.current = initial
               quill.on('text-change', function () {
+                if (seedingRef.current) return
                 var html = quill.root.innerHTML
                 var next = null
                 try {
@@ -2641,6 +2649,10 @@ window.__ModuleLoader__.load({
             }
             var draft = draftRef.current
             if (draft === null) return
+            // Nothing typed and nothing pending: this is an unmount caused by an
+            // autosave echo, not a draft to rescue. Flushing here used to write
+            // the same text again and restart the whole save cycle.
+            if (!dirtyRef.current) return
             if (draft.markdown === lastCommitted.current) return
             var sections
             try {
@@ -2682,7 +2694,15 @@ window.__ModuleLoader__.load({
             }
           }
           var sections = mergeAnchors(parsePrdMarkdown(text, route.prd), route.prd)
-          lastCommitted.current = stripAnchorLines(prdToMarkdown(sections))
+          var canonical = stripAnchorLines(prdToMarkdown(sections))
+          // Same text as the document on disk: saving would only bump the
+          // revision (and used to remount the editor) for nothing.
+          if (canonical === lastCommitted.current && canonical === stripAnchorLines(prdToMarkdown(route.prd))) {
+            setError('')
+            dirtyRef.current = false
+            return
+          }
+          lastCommitted.current = canonical
           setError('')
           dirtyRef.current = false
           // Name the route the text came from: the pane may have been re-keyed
@@ -3306,7 +3326,9 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'pw-divider', role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': '调整画布与需求文档宽度', 'aria-valuemin': 20, 'aria-valuemax': 80, 'aria-valuenow': Math.round(splitPercent), onMouseDown: startSplitDrag, onKeyDown: function (event) { if (event.key === 'ArrowLeft') adjustSplit(-2); if (event.key === 'ArrowRight') adjustSplit(2) } }),
               h(PrdPane, {
-                key: route.id + ':' + (state === null ? 0 : state.revision),
+                // Remount only on an explicit refresh, never on a revision bump:
+                // every autosave would otherwise rebuild Quill and lose the scroll position.
+                key: route.id + ':' + (view.reloadNonce || 0),
                 splitWidth: 'calc(' + (100 - splitPercent) + '% - 4px)',
                 state: state,
                 route: route,
