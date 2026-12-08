@@ -402,3 +402,60 @@ test('nested headings survive the Markdown -> editor -> Markdown trip', () => {
   assert.ok(back.includes("headingStyle: 'atx'"), 'Turndown must emit ### instead of underlines')
   assert.ok(back.includes("codeBlockStyle: 'fenced'"))
 })
+
+test('the gesture shield never stops React events on its way to the host root', () => {
+  const shield = SOURCE.slice(SOURCE.indexOf('function installGestureShield'), SOURCE.indexOf('function WorkbenchPage'))
+  assert.ok(shield.length > 200, 'shield body not found')
+  // React 18 delegates at the host root, which sits *outside* .pw-root: a
+  // bubble-phase stopPropagation on the root silently kills every onMouseDown
+  // (drag / resize / split) while onClick keeps working. That was the bug.
+  assert.ok(!shield.includes('rootEl.addEventListener'), 'no listener may sit on .pw-root itself')
+  // The host draws full-height strips beside the chat column and binds them
+  // itself, so only that target is claimed — and only during capture.
+  assert.ok(shield.includes("[data-width-handle]"))
+  assert.ok(shield.includes('stopImmediatePropagation'))
+  assert.ok(shield.includes("addEventListener('pointerdown', claim, true)"))
+  assert.ok(shield.includes("addEventListener('mousedown', claim, true)"))
+})
+
+test('the gesture guard re-arms once the real DOM replaces the placeholder', () => {
+  const at = SOURCE.indexOf('return installGestureShield(rootRef.current)')
+  assert.ok(at > 0, 'shield effect not found')
+  const effect = SOURCE.slice(at - 260, at + 140)
+  assert.ok(effect.includes('[snapshot.loading]'), 'the first render has no root element')
+})
+
+test('the header refresh saves pending edits, reloads, and remounts the frame', () => {
+  assert.ok(SOURCE.includes('function reloadState()'))
+  assert.ok(SOURCE.includes("store.notice = '刷新成功 ' + dateTimeText()"))
+  assert.ok(SOURCE.includes('function commitSave()'))
+  assert.ok(SOURCE.includes('var refreshAll = function ()'))
+  assert.ok(SOURCE.includes('reloadNonce: (view.reloadNonce || 0) + 1'))
+  assert.ok(SOURCE.includes("'↻ 刷新'"))
+  assert.ok(SOURCE.includes('className: \'pw-btn pw-refresh\''))
+  assert.ok(SOURCE.includes('[route.html, props.reloadNonce]'), 'a new nonce must reload the iframe')
+})
+
+test('route width and height are editable as numbers on the canvas bar', () => {
+  assert.ok(SOURCE.includes("className: 'pw-sizeedit'"))
+  assert.ok(SOURCE.includes("className: 'pw-num'"))
+  assert.ok(SOURCE.includes('props.onResizeRoute({ width: value, height: route.height })'))
+  assert.ok(SOURCE.includes('props.onResizeRoute({ width: route.width, height: value })'))
+  assert.ok(SOURCE.includes("type: 'number'"))
+})
+
+test('bullet lists keep their marker through the editor', () => {
+  // Quill stores every list as <ol> and marks the style on the <li>. Without
+  // this normalisation a PRD degrades into "1. 2. 3." on every save.
+  assert.ok(SOURCE.includes('data-list="(?:bullet|checked|unchecked)"'))
+  assert.ok(SOURCE.includes("? '<ul>' + inner + '</ul>' : whole"))
+})
+
+test('the editor path cannot save a document that shrank into a shadow', () => {
+  assert.ok(SOURCE.includes('已阻止保存：这次修改会让内容从 '))
+  assert.ok(SOURCE.includes('after < Math.ceil(before * 0.4)'))
+  // Only the editor path is guarded: source mode is the deliberate escape hatch.
+  assert.ok(SOURCE.includes('if (fromEditor === true) {'))
+  assert.ok(SOURCE.includes('scheduleCommit(next, true)'))
+  assert.ok(SOURCE.includes('commit(next, fromEditor)'))
+})
