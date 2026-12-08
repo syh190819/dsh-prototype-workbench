@@ -568,12 +568,19 @@ window.__ModuleLoader__.load({
       emit(store)
       saveTimer = setTimeout(function () {
         saveTimer = null
-        store.saveTimerPending = false
-        var candidate = JSON.parse(JSON.stringify(store.state))
-        var expectedRevision = store.baseRevision
-        store.saving = true
-        emit(store)
-        fetchState()
+        commitSave()
+      }, 350)
+    }
+
+    /** Write the pending document immediately; resolves when the server answered. */
+    function commitSave() {
+      if (store.state === null) return Promise.resolve(null)
+      store.saveTimerPending = false
+      var candidate = JSON.parse(JSON.stringify(store.state))
+      var expectedRevision = store.baseRevision
+      store.saving = true
+      emit(store)
+      return fetchState()
           .then(function (latest) {
             var latestRevision = Number(latest.revision) || 0
             if (expectedRevision !== null && latestRevision !== expectedRevision) {
@@ -611,8 +618,8 @@ window.__ModuleLoader__.load({
             store.saveTimerPending = false
             store.error = String(error && error.message ? error.message : error)
             emit(store)
+            throw error
           })
-      }, 350)
     }
 
     var loadedOnce = false
@@ -653,6 +660,23 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /** Manual refresh: take the server document wholesale and report it. */
+    function reloadState() {
+      return fetchState().then(function (latest) {
+        store.state = latest
+        store.baseRevision = Number(latest.revision) || 0
+        store.loading = false
+        store.dirty = false
+        store.saving = false
+        store.saveTimerPending = false
+        store.conflict = false
+        store.error = null
+        store.notice = '刷新成功 ' + dateTimeText()
+        emit(store)
+        return latest
+      })
+    }
+
     /** Apply a mutation to a shallow copy and persist it. */
     function mutate(fn) {
       if (store.state === null) return
@@ -689,6 +713,10 @@ window.__ModuleLoader__.load({
       '.pw-title{font-weight:600;font-size:13px;letter-spacing:.01em}' +
       '.pw-spacer{flex:1}' +
       '.pw-badge{font-size:11.5px;color:var(--dsw-alias-label-secondary,#8b95a3);font-variant-numeric:tabular-nums}' +
+      '.pw-sizeedit{display:inline-flex;align-items:center;gap:4px}' +
+      '.pw-num{width:62px;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#dde3ec);border-radius:6px;background:var(--dsw-alias-bg-layer-1,#fff);color:inherit;font:inherit;font-size:11.5px;font-variant-numeric:tabular-nums}' +
+      '.pw-num:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2b5cff);outline-offset:1px}' +
+      '.pw-refresh[data-busy="1"]{opacity:.6;pointer-events:none}' +
       '.pw-body{display:flex;align-items:stretch;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden}' +
       '.pw-work{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;overflow:hidden;flex:0 0 auto}' +
       '.pw-work>.pw-col{flex:1 1 auto;min-height:0}' +
@@ -1636,7 +1664,7 @@ window.__ModuleLoader__.load({
         function () {
           return withBridge(route.html)
         },
-        [route.html],
+        [route.html, props.reloadNonce],
       )
 
       var pageBox = function (box) {
@@ -1882,7 +1910,38 @@ window.__ModuleLoader__.load({
             '适配视图',
           ),
           h('span', { className: 'pw-spacer' }),
-          h('span', { className: 'pw-badge', title: '当前路由视口尺寸' }, route.width + ' × ' + route.height),
+          h('span', { className: 'pw-sizeedit', title: '输入数字精确设置原型视口' },
+            h('input', {
+              type: 'number',
+              className: 'pw-num',
+              min: 160,
+              max: 6000,
+              step: 1,
+              value: String(route.width),
+              'aria-label': '原型宽度',
+              onChange: function (event) {
+                var value = Math.round(Number(event.target.value))
+                if (!isFinite(value) || value < 160 || value > 6000) return
+                if (value !== route.width) props.onResizeRoute({ width: value, height: route.height })
+              },
+            }),
+            h('span', { className: 'pw-badge' }, '×'),
+            h('input', {
+              type: 'number',
+              className: 'pw-num',
+              min: 120,
+              max: 6000,
+              step: 1,
+              value: String(route.height),
+              'aria-label': '原型高度',
+              onChange: function (event) {
+                var value = Math.round(Number(event.target.value))
+                if (!isFinite(value) || value < 120 || value > 6000) return
+                if (value !== route.height) props.onResizeRoute({ width: route.width, height: value })
+              },
+            }),
+            h('span', { className: 'pw-badge' }, 'px'),
+          ),
         ),
         h(
           'div',
@@ -2166,7 +2225,14 @@ window.__ModuleLoader__.load({
           },
         })
       }
-      var markdown = turndownService.turndown(html || '')
+      // Quill stores every list as <ol> and distinguishes the style on the <li>
+      // (data-list="bullet" / "ordered"). Turndown only looks at the parent tag,
+      // so a bullet list would come back as 1. 2. 3. and the document would
+      // degrade on every save. Flip those containers to <ul> first.
+      var normalised = String(html || '').replace(/<ol>([\s\S]*?)<\/ol>/g, function (whole, inner) {
+        return /<li[^>]*data-list="(?:bullet|checked|unchecked)"/.test(inner) ? '<ul>' + inner + '</ul>' : whole
+      })
+      var markdown = turndownService.turndown(normalised)
       // Turndown pads list markers; this document is edited by humans, so keep
       // one space after the bullet.
       return markdown
@@ -2591,9 +2657,30 @@ window.__ModuleLoader__.load({
         [],
       )
 
-      var commit = function (next) {
+      var countLines = function (value) {
+        return String(value || '')
+          .split('\n')
+          .filter(function (line) {
+            var trimmed = line.trim()
+            return trimmed !== '' && trimmed.indexOf('## ') !== 0 && trimmed.indexOf('### ') !== 0
+          }).length
+      }
+
+      var commit = function (next, fromEditor) {
         var text = typeof next === 'string' ? next : markdown
         try {
+          // A renderer or converter fault must never silently wipe a document:
+          // if the editor hands back a shadow of what is on disk, refuse it.
+          if (fromEditor === true) {
+            var before = countLines(lastCommitted.current)
+            var after = countLines(text)
+            if (before >= 12 && after < Math.ceil(before * 0.4)) {
+              throw new Error(
+                '已阻止保存：这次修改会让内容从 ' + before + ' 行缩到 ' + after + ' 行，可能是编辑器转换异常。' +
+                  '确认要这样改，请切到「源码」再保存。',
+              )
+            }
+          }
           var sections = mergeAnchors(parsePrdMarkdown(text, route.prd), route.prd)
           lastCommitted.current = stripAnchorLines(prdToMarkdown(sections))
           setError('')
@@ -2606,13 +2693,13 @@ window.__ModuleLoader__.load({
         }
       }
 
-      var scheduleCommit = function (next) {
+      var scheduleCommit = function (next, fromEditor) {
         setMarkdown(next)
         dirtyRef.current = true
         if (commitTimer.current !== null) clearTimeout(commitTimer.current)
         commitTimer.current = setTimeout(function () {
           commitTimer.current = null
-          commit(next)
+          commit(next, fromEditor)
         }, 600)
       }
 
@@ -2664,7 +2751,7 @@ window.__ModuleLoader__.load({
           return
         }
         if (next === markdown) return
-        scheduleCommit(next)
+        scheduleCommit(next, true)
       }
 
       var addSection = function () {
@@ -2822,20 +2909,11 @@ window.__ModuleLoader__.load({
         if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
         event.preventDefault()
       }
-      var contain = function (event) {
-        event.stopPropagation()
-      }
       document.addEventListener('pointerdown', claim, true)
       document.addEventListener('mousedown', claim, true)
-      rootEl.addEventListener('pointerdown', contain)
-      rootEl.addEventListener('mousedown', contain)
-      rootEl.addEventListener('touchstart', contain, { passive: true })
       return function () {
         document.removeEventListener('pointerdown', claim, true)
         document.removeEventListener('mousedown', claim, true)
-        rootEl.removeEventListener('pointerdown', contain)
-        rootEl.removeEventListener('mousedown', contain)
-        rootEl.removeEventListener('touchstart', contain)
       }
     }
 
@@ -2871,9 +2949,12 @@ window.__ModuleLoader__.load({
         var timer = setInterval(refreshState, 2000)
         return function () { clearInterval(timer) }
       }, [])
+      // Depend on the loading flag: the first render is the placeholder (no
+      // root element yet), so a [] dependency would never install the document
+      // level guard for the host's width handles.
       useEffect(function () {
         return installGestureShield(rootRef.current)
-      }, [])
+      }, [snapshot.loading])
 
       var state = snapshot.state
       var route = activeRoute(state)
@@ -2962,6 +3043,26 @@ window.__ModuleLoader__.load({
         trackPointer(move, function () { setSplitDragging(false) })
       }
       var adjustSplit = function (delta) { setSplitPercent(function (value) { return Math.max(20, Math.min(80, value + delta)) }) }
+      var refreshAll = function () {
+        var finish = function () {
+          store.error = null
+          reloadState()
+            .then(function () {
+              setView({ reloadNonce: (view.reloadNonce || 0) + 1, selection: null, region: null, hover: null })
+            })
+            .catch(function (error) {
+              store.error = String(error && error.message ? error.message : error)
+              emit(store)
+            })
+        }
+        // A pending edit must reach the server before it is replaced, otherwise
+        // one click would silently drop it.
+        if (store.dirty || store.saving || store.saveTimerPending) {
+          commitSave().then(finish, finish)
+          return
+        }
+        finish()
+      }
 
       /** Map a pick inside the frame to a PRD section and focus it. */
       var selectRoute = function (id) { mutate(function (draft) { draft.activeRouteId = id }) }
@@ -3062,6 +3163,16 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'pw-head' },
           h('span', { className: 'pw-title' }, '原型工作台'),
+          h(
+            'button',
+            {
+              className: 'pw-btn pw-refresh',
+              title: '重新载入原型与需求文档（未保存的修改会先保存）',
+              'aria-label': '刷新原型与需求文档',
+              onClick: refreshAll,
+            },
+            '↻ 刷新',
+          ),
           h(RouteDropdown, {
             state: state,
             route: route,
@@ -3097,6 +3208,16 @@ window.__ModuleLoader__.load({
                 setOffset: setObjectOffset,
                 objectSize: size,
                 setObjectSize: setObjectSize,
+                reloadNonce: view.reloadNonce || 0,
+                onResizeRoute: function (next) {
+                  mutate(function (draft) {
+                    draft.routes.forEach(function (item) {
+                      if (item.id !== route.id) return
+                      item.width = next.width
+                      item.height = next.height
+                    })
+                  })
+                },
                 onDraftRegion: function (rect) {
                   var inputActions = props.inputActions
                   if (!inputActions || typeof inputActions.setDraft !== 'function') {
@@ -3185,7 +3306,7 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'pw-divider', role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': '调整画布与需求文档宽度', 'aria-valuemin': 20, 'aria-valuemax': 80, 'aria-valuenow': Math.round(splitPercent), onMouseDown: startSplitDrag, onKeyDown: function (event) { if (event.key === 'ArrowLeft') adjustSplit(-2); if (event.key === 'ArrowRight') adjustSplit(2) } }),
               h(PrdPane, {
-                key: route.id,
+                key: route.id + ':' + (state === null ? 0 : state.revision),
                 splitWidth: 'calc(' + (100 - splitPercent) + '% - 4px)',
                 state: state,
                 route: route,
